@@ -9,3 +9,6 @@ graphify-out/
 Thumbs.db
 .DS_Store
 tools/gallery/src/_*
+# internal notes: agent instructions, handoffs, prompts
+AGENTS.md
+.private/
