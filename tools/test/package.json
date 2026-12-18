@@ -1,0 +1,14 @@
+{
+  "name": "addon-tests",
+  "private": true,
+  "description": "Lua 5.1 syntax check of the addon, unit tests and a fake-game run (fengari = Lua 5.3 in JS)",
+  "scripts": {
+    "test": "node check.js ../../ReagentForever && node sim.js ../../ReagentForever",
+    "globals": "node globals.js ../../ReagentForever",
+    "globals:strict": "node globals.js --strict ../../ReagentForever"
+  },
+  "dependencies": {
+    "fengari": "^0.1.5",
+    "luaparse": "^0.3.1"
+  }
+}

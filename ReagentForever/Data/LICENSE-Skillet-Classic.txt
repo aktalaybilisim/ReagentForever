@@ -1,0 +1,6 @@
+Skillet-Classic (https://github.com/b-morgan/Skillet-Classic), commit 8f0671c, SkillLevelData1.lua
+
+The Classic skill-up thresholds (the yellow skill of 414 recipes, in tools/classic_yellow.txt) are taken from it, only to
+work out the skill a WoW Forever trainer asks for: Data/Forever.lua holds the results, not the table.
+
+Skillet-Classic is free software under the GNU General Public License v3.0 (see LICENSE-GPL.txt next to this file).

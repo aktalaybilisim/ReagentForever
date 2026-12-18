@@ -1,0 +1,8 @@
+["WOW_PROJECT_ID", "C_Item", "C_TradeSkillUI", "Enum", "GetLocale", "GetProfessionInfo", "GetProfessions", "IsShiftKeyDown", "IsControlKeyDown", "IsAltKeyDown",
+ "GetMouseButtonClicked", "HandleModifiedItemClick",
+ "TooltipDataProcessor", "GetRealmName", "GameFontHighlight", "GameFontHighlightSmall", "GameFontNormal",
+ "GameFontNormalLarge", "ITEM_QUALITY_COLORS", "Mixin", "TabSystemMixin", "TabSystemOwnerMixin", "YES", "NO",
+ "BagForeverDB", "C_AddOns", "RAID_CLASS_COLORS", "unpack", "C_QuestLog",
+ "BrotherBags", "Syndicator", "UnitFullName",
+ "UiMapPoint", "C_SuperTrack", "WorldMapFrame", "GetInstanceInfo",
+ "NUM_TOTAL_EQUIPPED_BAG_SLOTS"]

@@ -1,0 +1,5 @@
+<Bindings>
+	<Binding name="REAGENTFOREVER_TOGGLE" category="BINDING_HEADER_REAGENTFOREVER">
+		ReagentForever_Toggle()
+	</Binding>
+</Bindings>
