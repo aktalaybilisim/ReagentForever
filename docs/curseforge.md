@@ -2,7 +2,7 @@
 
 **What is this material good for?** For WoW Forever (1.60.1).
 
-![Reagent Forever](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/01_hero.jpg)
+![What is this material good for?](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/01_hero.jpg)
 
 Point at a crafting material and its tooltip tells you what *you* can make of it, whether that still brings skill
 points, and where the recipes you miss come from. Open the window and you see what to craft next, all the way to 300,
@@ -24,7 +24,9 @@ No more keeping a stack of cloth "just in case". No more looking up a recipe's s
 
 ## On every material's tooltip
 
-![The verdict on a material's tooltip](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/02_tooltip.jpg)
+![Point at a material and its tooltip says if it is worth keeping](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/02_tooltip.gif)
+
+![Keep it or not? One clear answer for every material](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/10_verdicts.jpg)
 
 One verdict, then your professions with the recipes behind it:
 
@@ -34,13 +36,17 @@ One verdict, then your professions with the recipes behind it:
 - *Keep - learn the recipe first*: your skill is high enough; it says where the recipe comes from.
 - *Not used by your professions*: with the professions that do use it.
 
+![Not for you? It names your other characters who can use it](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/12_alts.jpg)
+
 When it brings you no points, your other characters of the same faction it would are named. Hold **Shift** for more
 recipes. **Ctrl + click** a material in your bags and the *Recipes* tab opens on it; **Ctrl + right click** opens the
 route of its profession. When you loot a material that is good for something, one line in chat says so; nothing is printed in a fight.
 
+![Told when you loot](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/13_loot.jpg)
+
 ## Your bags and your bank, by what they are good for
 
-![The Materials tab](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/03_materials.jpg)
+![Your bags and your bank, sorted by use](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/03_materials.jpg)
 
 Type `/rf`. The **Materials** tab lists what is in your bags and your bank, by what it is good for: skill points now,
 later, once you learn a recipe, or only for professions you do not have, and which ones. Click one: everything made of
@@ -50,7 +56,7 @@ Your bank is read from **Bag Forever** (recommended), Bagnon or Baganator, as yo
 
 ## Ctrl + click in your bags
 
-![Ctrl + click on a material in the bags](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/09_click.jpg)
+![Ctrl + click a material: its recipes open](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/09_click.gif)
 
 **Ctrl + click** a material in your bags (or its link in chat): the **Recipes** tab opens on the profession it is best
 for, searching for it. **Ctrl + right click** opens that profession's route. It works in the game's bags and in Bag
@@ -58,7 +64,7 @@ Forever, and can be turned off in Settings.
 
 ## What to craft next, all the way to 300
 
-![The Route tab](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/04_route.jpg)
+![What to craft next, step by step](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/04_route.jpg)
 
 The **Route** tab takes each of your crafting professions from your skill to the next cap:
 
@@ -68,15 +74,19 @@ The **Route** tab takes each of your crafting professions from your skill to the
 - a recipe you still have to learn says which trainer teaches it or which vendor sells it;
 - at the cap: which trainer, book or quest gives the next rank (Cooking and First Aid have books and quests).
 
+![One click opens the recipe in the profession window](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/11_craft.gif)
+
 Craft counts are estimates: a yellow recipe does not always give a point. At 300 it shows what you can make with what
 you hold. Click a recipe: the game's own profession window opens on it, ready to craft.
 
 ## Every recipe, with its skill colours
 
-![The Recipes tab](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/05_recipes.jpg)
+![Still worth it? The skill colours of every recipe](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/05_recipes.jpg)
 
 The **Recipes** tab has every recipe of the profession, the ones you can make now first. Each one's skills are a bar in
 their colours, orange, yellow, green and grey, as in the game's profession window, with a mark at your skill.
+
+![Find any recipe](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/14_search.jpg)
 
 Search for a recipe, a material, a zone, a creature or a vendor. One click lists only what you know, what you miss, one
 kind of source, what gives points, what you hold the materials for, or what you can get in the zone you are in. Each
@@ -84,7 +94,7 @@ button says how many that is.
 
 ## Where a recipe comes from
 
-![A recipe you miss, and where it comes from](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/06_sources.jpg)
+![Where a recipe is from: trainer, vendor, quest or drop](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/06_sources.jpg)
 
 Click a recipe you know: it opens in the game's profession window. Click one you miss: it shows what it takes and where
 it comes from.
@@ -99,14 +109,14 @@ it comes from.
 
 ## One click, and the place is on your map
 
-![The pin on the map](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/07_map.jpg)
+![One click, and the pin is on your map](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/07_map.gif)
 
 Click a creature, vendor, trainer or quest: the map opens with the game's pin on the place. For a creature, where most
 of them are; for someone in a dungeon, at its entrance. Navigator Forever's arrow follows the pin.
 
 ## Every crafting profession, every rank
 
-![Every profession](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/08_professions.jpg)
+![Every crafting profession](https://raw.githubusercontent.com/aktalaybilisim/ReagentForever/main/media/gallery/08_professions.jpg)
 
 It knows **545 materials** and **2,255 recipes** of nine professions:
 
