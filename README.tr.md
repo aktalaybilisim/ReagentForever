@@ -2,7 +2,7 @@
 
 # Reagent Forever
 
-Sürüm 0.1.0 - World of Warcraft: Forever (1.60.1); Retail (12.1.7) bir sonraki sürümle geliyor
+Sürüm 0.2.0 - World of Warcraft: Forever (1.60.1) ve Retail (12.1.7)
 
 **Bu malzeme neye yarar?** Reagent Forever, elinizdeki üretim malzemeleriyle *sizin* neler yapabileceğinizi, hâlâ beceri
 puanı kazandırıp kazandırmadıklarını ve eksik tariflerin nereden geldiğini söyler.
@@ -128,7 +128,7 @@ gizler; hepsi düğmenin üzerine gelince yazar. `/rf minimap` ya da *Ayarlar*'d
 
 ## Retail'de
 
-Bir sonraki sürüm Retail'de de (12.1.7) çalışır. Orada da aynı işi yapar; Retail mesleklerinde farklı olanlar şunlar:
+Retail'de de (12.1.7) çalışır. Orada da aynı işi yapar; Retail mesleklerinde farklı olanlar şunlar:
 
 - Her meslek genişlemelere bölünmüştür ve bu dalların her birinin ayrı becerisi vardır. Hüküm, malzemenin ait olduğu dala
   göre verilir: o dal sizde yoksa *Tut - önce şunu öğren: Outland Tailoring*. *Tarifler* sekmesinde dalı bir menü seçer.

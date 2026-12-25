@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Retail (12.1.7) as well, in the same addon: the verdict on tooltips and in the loot message, the Materials and Recipes
   tabs, your other characters, and Ctrl + click. 9,344 recipes from AllTheThings (MIT).

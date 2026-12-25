@@ -2,7 +2,7 @@
 ## Title: Reagent Forever
 ## Notes: Tells you what your crafting materials are good for, what to craft next and where recipes come from.
 ## Author: aktalaybilisim
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: ReagentForeverDB
 ## Category: Professions
 ## IconTexture: Interface\AddOns\ReagentForever\Media\Logo

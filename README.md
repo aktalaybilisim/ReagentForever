@@ -2,7 +2,7 @@
 
 # Reagent Forever
 
-Version 0.1.0 - World of Warcraft: Forever (1.60.1); Retail (12.1.7) comes with the next version
+Version 0.2.0 - World of Warcraft: Forever (1.60.1) and Retail (12.1.7)
 
 **What is this material good for?** Reagent Forever tells you what *you* can make with the crafting materials you hold,
 whether they still bring skill points, and where the recipes you miss come from.
@@ -126,7 +126,7 @@ tooltip says so. `/rf minimap` or the box in *Settings* brings it back.
 
 ## On Retail
 
-The next version runs on Retail (12.1.7) too. It does the same there, with what is different in Retail's professions:
+It runs on Retail (12.1.7) too. It does the same there, with what is different in Retail's professions:
 
 - Every profession is split by expansion, and each of these branches has a skill of its own. The verdict goes by the branch
   a material belongs to: *Keep - learn Outland Tailoring first*, when you do not have that one yet. On the *Recipes* tab
