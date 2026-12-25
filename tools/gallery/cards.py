@@ -2,8 +2,8 @@
 
     python tools/gallery/cards.py [02 05]   -> media/gallery
 
-They show version 0.1.0, the released one. The windows are crops of the author's own screenshots of it, kept in src/, with no
-character name in any of them. The drawn cards say so in their corner: their lines are what 0.1.0 writes for its real data
+They show the version after 0.1.0. The windows are crops of the author's own screenshots, kept in src/, with no
+character name in any of them. The drawn cards say so in their corner: their lines are what the addon writes for its real data
 (Tooltip.lua, UI.lua, run in the fake game of tools/test), their icons and marks the game's own (game_art.py).
 """
 import math
@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 from PIL import Image
 
 import game_art
-from gallery import NOTE, SHOTS, SRC, Film, card, crop, icon, mouse, part, path, render, scene
+from gallery import NOTE, SHOTS, SRC, Film, card, crop, icon, mouse, part, path, red, render, scene
 
 # ---- the game's own icons, by spell and item ID ------------------------------------------------------------------
 SPELLS = dict(alchemy=2259, blacksmithing=2018, enchanting=7411, engineering=4036, leatherworking=2108, tailoring=3908,
@@ -23,13 +23,18 @@ ITEMS = dict(rugged=8170, mageweave=4338, runecloth=14047, runebag=14046, runebo
              gloves=13863, belt=13856, moonberry=1645, feather=17056, sunnytea=249869, smoothie=249875,
              lesserdefense=3389, shadowprot=6048, manapotion=3827, fireprot=6049, steelbloom=3355, vial=3372,
              stranglekelp=3820, kingsblood=3356, gravemoss=3369, flamesac=4402, fireoil=6371,
-             turtlehelm=8191, cables=7148, shadowmask=10025, frostsaber=15069)
-game_art.save(SPELLS, ITEMS, {})
+             turtlehelm=8191, cables=7148, shadowmask=10025, frostsaber=15069,
+             catseye=10592, frostoil=3829, wildvine=9144, greatermana=6149, magicresist=9036,
+             linen=2589, wool=2592, silk=4306, heavyleather=4234, finethread=2321, bleach=2324, bluedye=6260,
+             linenbolt=2996, woolbolt=2997, silkbolt=4305, linenboots=4312, mooncloth=14342, arcanite=12360)
+game_art.save(SPELLS, ITEMS, dict(toast="recipetoast-bg", trackhead="ui-questtracker-secondary-objective-header",
+                                  trackcheck="ui-questtracker-tracker-check"))
 
 # The little marks in the addon's lines: file names from its UI.lua and Tooltip.lua
 MARKS = dict(m_yes="RaidFrame\\ReadyCheck-Ready", m_wait="RaidFrame\\ReadyCheck-Waiting", m_no="RaidFrame\\ReadyCheck-NotReady",
              m_trainer="Icons\\INV_Misc_Book_09", m_vendor="MoneyFrame\\UI-GoldIcon", m_quest="GossipFrame\\AvailableQuestIcon",
-             m_drop="TargetingFrame\\UI-TargetingFrame-Skull", star="Cooldown\\star4")
+             m_drop="TargetingFrame\\UI-TargetingFrame-Skull", star="Cooldown\\star4",
+             c_silver="MoneyFrame\\UI-SilverIcon", c_copper="MoneyFrame\\UI-CopperIcon")
 missing = [n for n in MARKS if not os.path.exists(os.path.join(SRC, n + ".png"))]
 if missing:
     game = game_art.Casc("wowf")
@@ -42,6 +47,7 @@ DRUID, WARRIOR = "#ff7c0a", "#c69b6d"  # the other characters are named by their
 # ---- crops of the screenshots -------------------------------------------------------------------------------------
 scene("122426_020515", (688, 345, 1193, 715), "scene_camp")
 scene("122326_222812", (688, 345, 1193, 715), "scene_barrens")
+scene("122326_222812", (800, 345, 1305, 715), "scene_track")     # the same, the character further to the left
 crop("121826_084150", (373, 262, 707, 664), "bag")                # Bag Forever, without its title (the character's name)
 crop("121826_084150", (817, 235, 1469, 740), "win_click")         # the Recipes tab as Ctrl + click opens it
 crop("121826_084150", (822, 511, 1122, 733), "rows_skill")        # three recipes with their colours
@@ -51,6 +57,8 @@ crop("121826_082110", (840, 222, 1081, 315), "tip_creature")
 crop("121826_081949", (386, 214, 1064, 740), "map")
 crop("121826_082625", (222, 238, 862, 670), "win_route300")
 crop("121826_082625", (906, 148, 1652, 730), "win_cooking")
+crop("122526_112344", (919, 307, 1560, 706), "win_route")         # First Aid: do now, next
+crop("122526_112438", (919, 307, 1560, 730), "win_rank")          # Blacksmithing: who teaches the next rank
 
 
 def own(source, box, name):
@@ -186,40 +194,81 @@ def ctrl(t):
 C["09_click"] = Film(ctrl, 6.4, 3.4, fps=10, colours=160)
 
 
-# ---- 04: a route, as the Route tab lists it (Alchemy 150, the recipes trainers teach up to there known)
-def strip(stages, start, end):
-    """The bar of a recipe's skills: orange, yellow, green, with a mark where the step starts and ends"""
-    def where(v):
-        for i in range(3):
-            if v <= stages[i + 1]:
-                return (i + max(0, v - stages[i]) / float(stages[i + 1] - stages[i])) / 3
-        return 1
-    colors = ("#ff8040", "#ffff00", "#40bf40", GREY)
-    out = "".join('<i class=abs style="left:%dpx;top:0;width:79px;height:12px;background:url(bar%d.png) center/100%% 100%%"></i>' % (80 * i, i) for i in range(3))
-    out += "".join('<i class=abs style="left:%.1fpx;top:-3px;width:3px;height:18px;background:#fff;box-shadow:0 0 0 1px #000"></i>' % (240 * where(v) - 1) for v in (start, end))
-    out += "".join('<span class=abs style="left:%dpx;top:15px;width:60px;text-align:%s;color:%s;font-size:18px">%d</span>'
-                   % ((0, 50, 130, 180)[i], ("left", "center", "center", "right")[i], colors[i], stages[i]) for i in range(4))
-    return '<div style="position:relative;width:240px;height:36px;margin-top:5px">%s</div>' % out
+# ---- 04, 15: the Route tab, a list of things to do
+C["04_route"] = card("What to do now", "One step at a time: what to craft and what is missing for it.", "The rest waits below, one line a step. A click opens it.",
+                     art=shot("win_route", 440, 62, 626))
+C["15_ranks"] = card("Who teaches it?", "Every rank to 300: who teaches it, where, and what it asks for.", "The books and quests of Cooking and First Aid too.",
+                     art=shot("win_rank", 440, 54, 626))
 
 
-STEPS = [("lesserdefense", "Elixir of Lesser Defense", 6, 150, 156, (130, 155, 175, 195), "", [("steelbloom", 9, 6), ("vial", 20, 6), ("stranglekelp", 14, 6)]),
-         ("shadowprot", "Shadow Protection Potion", 4, 156, 160, (135, 160, 180, 200), "Buy it first: Christoph Jeffcoat (Hillsbrad Foothills)",
-          [("kingsblood", 11, 4), ("gravemoss", 2, 4), ("vial", 20, 4)]),
-         ("manapotion", "Mana Potion", 5, 160, 165, (160, 180, 200, 220), "Learn it first: Rogvar (Swamp of Sorrows)", [("kingsblood", 11, 5), ("vial", 20, 5), ("stranglekelp", 14, 5)])]
+# ---- 16: the recipes for the same points (Alchemy 230, the author's own auction house in December 2026)
+def money(silver, copper=0):
+    """An amount as the addon writes an estimate, each number before its coin"""
+    gold, silver = divmod(silver, 100)
+    return '<span class=row style="gap:5px;justify-content:flex-end">~' + "".join(
+        '%d<img src=%s.png style="width:19px;height:19px">' % (n, c) for n, c in ((gold, "m_vendor"), (silver, "c_silver"), (copper, "c_copper")) if n) + '</span>'
 
 
-def step(pic, name, times, start, end, stages, learn, needs):
-    cells = "".join('<div style="width:78px;display:grid;justify-items:center">%s<span style="font-size:20px;margin-top:3px;color:%s">%d/%d</span></div>'
-                    % (icon(i, 46, "", "bare"), GREEN if have >= need else RED, have, need) for i, have, need in needs)
-    return ('<div class=row style="height:96px;gap:18px;text-shadow:0 2px 3px #000">%s<div style="width:480px"><div style="font-size:24px;line-height:1.1">%s</div>'
-            '<div class=row style="gap:18px;align-items:flex-start">%s<div style="font-size:21px;line-height:1.1;margin-top:2px"><span style="color:%s">x%d</span><br><span style="color:%s">%d - %d</span></div></div>'
-            '<div style="font-size:19px;line-height:1;color:%s">%s</div></div>%s</div>'
-            % (icon(pic, 66, "", "bare"), name, strip(stages, start, end), GOLD, times, GREY, start, end, GOLD, learn, cells))
+OTHERS = [("catseye", "Catseye Draught", "230-240", money(8, 33), money(72), "m_trainer", "Trainer"),
+          ("frostoil", "Frost Oil", "230-240", money(10, 2), money(25), "m_vendor", "Vendor"),
+          ("wildvine", "Wildvine Potion", "230-237", money(13, 5), money(19, 75), "m_vendor", "Auction"),
+          ("greatermana", "Greater Mana Potion", "230-240", money(13, 51), money(76, 50), "m_trainer", "Trainer"),
+          ("magicresist", "Magic Resistance Potion", "230-245", money(16, 81), money(21, 97), "m_vendor", "Auction")]
+COLUMNS = '<div style="display:grid;grid-template-columns:48px 330px 130px 150px 170px 130px;align-items:center;height:%dpx;font-size:%dpx;color:%s;text-shadow:0 2px 3px #000%s">%s</div>'
+C["16_cheapest"] = card("The cheapest way up", "Every recipe for the same points, by what a point costs you.", kind="top", note=NOTE,
+    art='<div class="plate abs" style="left:66px;top:176px;width:988px;height:262px;padding:10px 14px">' + COLUMNS % (
+        36, 20, GREY, "", '<i></i><span>Recipe</span><span>Skill</span><span style="text-align:right">A point</span><span style="text-align:right">Recipe costs</span><span style="padding-left:26px">From</span>') +
+    "".join(COLUMNS % (41, 23, WHITE, ";border-top:1px solid #a07c3a44", icon(i, 32, "", "bare") + "<span>%s</span><span>%s</span>%s%s<span class=row style='gap:7px;padding-left:26px'>%s%s</span>"
+                       % (n, k, p, c, mark(m, 20), f)) for i, n, k, p, c, m, f in OTHERS) + '</div>'
+    '<div class="abs small" style="left:0;width:1120px;top:462px;text-align:center;margin:0">Prices from vendors, and from Auctionator or TradeSkillMaster if you have one.</div>')
+
+# ---- 17: the shopping list (Tailoring 75 > 150 with empty bags, as S.shopping gives it)
+SHOP = [("Buy at the auction house", [("silk", "Silk Cloth", 300), ("wool", "Wool Cloth", 297), ("linen", "Linen Cloth", 280), ("heavyleather", "Heavy Leather", 30)]),
+        ("Buy from vendors", [("bleach", "Bleach", 132), ("finethread", "Fine Thread", 126), ("bluedye", "Blue Dye", 20)]),
+        ("Make yourself", [("linenbolt", "Bolt of Linen Cloth", 140), ("woolbolt", "Bolt of Woolen Cloth", 99), ("silkbolt", "Bolt of Silk Cloth", 75)])]
+C["17_shopping"] = card("One shopping list", "What to buy, where, and what to make yourself, after what you already hold.", kind="top", note=NOTE,
+    art='<div class="plate abs" style="left:66px;top:180px;width:988px;height:236px;padding:14px 18px;display:grid;grid-template-columns:repeat(3,1fr);gap:16px">' + "".join(
+        '<div><div style="font-size:23px;color:#ffd100;border-bottom:1px solid #a07c3a66;padding-bottom:5px;margin-bottom:6px;text-shadow:0 2px 3px #000">%s</div>%s</div>'
+        % (head, "".join('<div class=row style="height:41px;gap:10px;font-size:22px;white-space:nowrap;text-shadow:0 2px 3px #000">%s<span style="color:#ffd100;width:46px;text-align:right">%d</span><span>%s</span></div>'
+                         % (icon(i, 33, "", "bare"), k, n) for i, n, k in rows)) for head, rows in SHOP) + '</div>'
+    + at(66, 442, '<div class=row style="gap:18px;justify-content:center">%s<span class=small style="margin:0">searches Auctionator for all of it at once.</span></div>' % red("Shop now", 46), 988))
 
 
-C["04_route"] = card("What to craft next", "Step by step to the next skill cap, with the fewest materials.", kind="top", note=NOTE,
-    art='<div class="plate abs" style="left:126px;top:164px;width:868px;height:334px;padding:8px 24px"><div class=row style="gap:12px;font-size:23px;color:#ffd100;height:30px">%s Alchemy 150 &gt; 225</div>%s</div>'
-    % (icon("alchemy", 28, "", "bare"), "".join(step(*s) for s in STEPS[:3])))
+# ---- 18: Track: the materials on the screen, counting while you loot
+def track(t):
+    linen = 268 + 4 * sum(t >= a for a in (1.2, 2.3, 3.4)) if t < 6.4 else 268
+    rows = [("linenboots", "Craft: Soft-soled Linen Boots x28", GOLD), ("silk", "120/300 Silk Cloth", "#dcdcdc"), ("wool", "205/297 Wool Cloth", "#dcdcdc"),
+            ("linen", "%d/280 Linen Cloth" % linen, "#dcdcdc"), ("bleach", "132/132 Bleach", GREY)]
+    art = '<img class=abs src=trackhead.png style="left:-14px;top:-6px;width:452px;height:60px;object-fit:fill"><div class="abs name" style="left:14px;top:8px;font-size:27px;color:#ffd100;text-shadow:1px 2px 0 #000">Tailoring&nbsp; 75 &gt; 150</div>'
+    for i, (pic, text, color) in enumerate(rows):
+        done = pic == "bleach" or pic == "linen" and linen >= 280
+        art += '<div class="abs row" style="left:14px;top:%dpx;gap:12px;height:42px;font-size:25px;color:%s;white-space:nowrap;text-shadow:1px 2px 0 #000">%s%s</div>' % (
+            62 + 44 * i, "#a8a8a8" if done else color, '<img src=trackcheck.png style="width:32px;height:32px;object-fit:contain">' if done else icon(pic, 32, "", "bare"), text)
+    loot = ""
+    for a in (1.2, 2.3, 3.4):
+        if a <= t < a + .8:
+            loot = '<div class="plate row" style="padding:10px 18px;gap:12px;font-size:25px;white-space:nowrap">%s Linen Cloth x4</div>' % icon("linen", 38, "", "bare")
+    return card("Kept in sight", "Track a route: its materials count while you loot.", "Move and size the list in the game's Edit Mode.",
+                scene="scene_track.jpg", light=1.5, note=NOTE, art=at(664, 74, '<div style="position:relative;width:430px;height:290px">%s</div>' % art) + at(720, 400, loot))
+
+
+C["18_track"] = Film(track, 7.0, 4.6, fps=10, colours=160)
+
+# ---- 19: cooldowns, at the top of the screen and on their tab
+def waits(name, pic, more, full, left, under, color):
+    return ('<div class=row style="gap:14px;height:84px">%s<div><div style="font-size:24px">%s <span style="color:#9d9d9d">%s</span></div>'
+            '<div style="position:relative;width:300px;height:22px;margin:3px 0;background:#000;border:1px solid #000"><i class=abs style="left:0;top:0;bottom:0;width:%d%%;background:linear-gradient(#fff3,#0003),%s"></i>'
+            '<span class=abs style="inset:0;text-align:center;font-size:17px;line-height:20px;text-shadow:1px 1px 0 #000">%s</span></div><div style="font-size:18px;color:%s">%s</div></div></div>'
+            % (icon(pic, 62, "", "bare"), name, more, full, "#268c26" if left == "ready" else "#4059d9", left, color, under))
+
+
+C["19_cooldowns"] = card("Ready again", "Mooncloth and the transmutes: told when their cooldown is over.", "Your other characters' too, when you log in.",
+    scene="scene_camp.jpg", light=1.25, note=NOTE,
+    art=at(560, 48, '<div style="position:relative;width:440px;height:126px"><span class=abs style="left:25px;top:18px;width:90px;height:90px;border-radius:50%;background:url(mooncloth.png) center/cover"></span>'
+           '<img class=abs src=toast.png style="left:0;top:0;width:440px;height:126px"><div class=abs style="left:120px;right:22px;top:18px;text-align:center;font-size:23px;text-shadow:1px 2px 0 #000">Cooldown over'
+           '<div style="color:#ffd100;font-size:26px;margin-top:4px">Mooncloth</div><div style="color:#40ff40;font-size:19px">Materials for 2</div></div></div>')
+    + at(560, 192, '<div class=plate style="padding:12px 20px 8px;background:#0c0a0cd9;border-radius:8px;text-shadow:0 2px 3px #000"><div style="font-size:23px;color:#ffd100">Ready (1)</div>%s<div style="font-size:23px;color:#ffd100;margin-top:4px">Waiting (1)</div>%s</div>'
+         % (waits("Mooncloth", "mooncloth", "", 100, "ready", "Materials for 2", GREEN), waits("Transmute: Arcanite", "arcanite", "+2", 40, "1 d 4 h left", "Materials missing", "#9d9d9d")), 440))
 
 
 # ---- 11: a click opens the recipe in the game's own window
