@@ -1,4 +1,4 @@
-## Interface: 16001
+## Interface: 16001, 120107
 ## Title: Reagent Forever
 ## Notes: Tells you what your crafting materials are good for, what to craft next and where recipes come from.
 ## Author: aktalaybilisim
@@ -10,8 +10,11 @@
 ## X-License: GPL-3.0-or-later
 ## X-Website: https://github.com/aktalaybilisim/ReagentForever
 
+libs\LibEditMode\namespaced.lua [AllowLoadGameType camelot]
+libs\LibEditMode\embed.xml [AllowLoadGameType camelot]
 Data.lua
-Data\Forever.lua
+Data\Forever.lua [AllowLoadGameType camelot]
+Data\Retail.lua [ExcludeLoadGameType camelot]
 Parser.lua
 Verdict.lua
 Planner.lua
@@ -20,3 +23,6 @@ State.lua
 Core.lua
 Tooltip.lua
 UI.lua
+Snap.lua [AllowLoadGameType camelot]
+Tracker.lua [AllowLoadGameType camelot]
+EditMode.lua [AllowLoadGameType camelot]

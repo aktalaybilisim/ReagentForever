@@ -15,9 +15,10 @@ V.LEARN = 2     -- only for recipes you have not learned and that would give no 
 V.OTHER = 1     -- only professions you do not have
 V.NONE = 0      -- not a crafting material
 
-V.CAP = 300     -- the highest skill a profession can have
+V.CAP = 300     -- the highest skill a profession can have; on Retail every branch has its own (the `top` below)
 
--- Recipe row: { skillLine, learnAt, yellow, green, grey, madeItem, reagents, trainer, recipeItems, specialisation }
+-- Recipe row: { skillLine, learnAt, yellow, green, grey, madeItem, reagents, trainer, recipeItems, specialisation }.
+-- On Retail the skill line is a branch's (Outland Tailoring), and there is no specialisation.
 local SKILL, LEARN, YELLOW, GREEN, GREY, MADE, REAGENTS, TRAINER, ITEMS, SPEC = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 V.F = { SKILL = SKILL, LEARN = LEARN, YELLOW = YELLOW, GREEN = GREEN, GREY = GREY, MADE = MADE,
 	REAGENTS = REAGENTS, TRAINER = TRAINER, ITEMS = ITEMS, SPEC = SPEC }
@@ -89,16 +90,16 @@ function V.buildUses(recipes)
 end
 
 -- Can the recipe still bring skill points at this skill, now or once it can be learned? Some never do: they are grey
--- from the skill they are learned at.
-function V.gives(r, rank)
-	return rank < V.CAP and r[GREY] > 0 and math.max(rank, r[LEARN]) < r[GREY] -- 0: its colours are not known
+-- from the skill they are learned at. `top` = the highest skill there, nil = V.CAP.
+function V.gives(r, rank, top)
+	return rank < (top or V.CAP) and r[GREY] > 0 and math.max(rank, r[LEARN]) < r[GREY] -- 0: its colours are not known
 end
 
 -- State of one recipe for a character. `rank` is the character's skill in the recipe's profession (nil = none),
 -- `max` the skill it can reach before training the next rank (nil = unknown, taken as not reached).
-function V.recipeState(r, rank, known, max)
+function V.recipeState(r, rank, known, max, top)
 	if not rank then return V.OTHER end
-	local points = V.gives(r, rank)
+	local points = V.gives(r, rank, top)
 	if known then
 		if not points then return V.MAKE end
 		return max and rank >= max and V.TRAIN or V.NOW
@@ -118,9 +119,11 @@ end
 
 -- judge(item, player, recipes, uses) -> { state, entries = { { spell, skillLine, state, color, chance, learnAt,
 -- count, crafts, points = it can still bring some }, ... } best first, known = how many of them you know, ready = how
--- many of those you hold the materials for, points = one of them can still bring some, otherProfs = { skillLine, ... } }, or nil when no recipe uses the item.
--- player = { profs = { [skillLine] = rank }, caps = { [skillLine] = max }, known = function(spell) -> bool,
--- crafts = function(spell) -> how many the materials at hand are enough for (asked for known recipes, optional) }
+-- many of those you hold the materials for, points = one of them can still bring some, otherProfs = { skillLine, ... } },
+-- or nil when no recipe uses the item.
+-- player = { profs = { [skillLine] = rank }, caps = { [skillLine] = max }, known = function(spell) -> bool; optional:
+-- tops = { [skillLine] = the highest skill there }, crafts = function(spell) -> how many the materials at hand are enough
+-- for (asked for known recipes), skip = function(spell, known) -> true for a recipe that does not count }
 function V.judge(item, player, recipes, uses)
 	local list = uses[item]
 	if not list then return nil end
@@ -132,17 +135,20 @@ function V.judge(item, player, recipes, uses)
 		local line = r[SKILL]
 		local rank = player.profs[line]
 		local known = rank and player.known(spell) or false
-		local state = V.recipeState(r, rank, known, player.caps and player.caps[line])
+		local top = player.tops and player.tops[line]
+		local state = V.recipeState(r, rank, known, player.caps and player.caps[line], top)
 		local spec = r[SPEC] or 0
 		local locked = rank and not known and spec > 0 and player.knows and not player.knows(spec)
 		if locked then state = V.LEARN end -- only a specialisation you do not have learns it: no use to you
-		if state == V.OTHER then
+		if player.skip and player.skip(spell, known) then
+			state = V.NONE
+		elseif state == V.OTHER then
 			if not seenOther[line] then seenOther[line] = true; other[#other + 1] = line end
 		else
 			local crafts = known and player.crafts and player.crafts(spell) or 0
 			if known then knows = knows + 1 end
 			if crafts > 0 then ready = ready + 1 end
-			local points = not locked and V.gives(r, rank)
+			local points = not locked and V.gives(r, rank, top)
 			gives = gives or points
 			entries[#entries + 1] = {
 				spell = spell, skillLine = line, state = state, learnAt = r[LEARN], crafts = crafts, color = V.color(r, rank),
@@ -151,6 +157,7 @@ function V.judge(item, player, recipes, uses)
 		end
 		if state > best then best = state end
 	end
+	if best == V.NONE then return nil end
 	table.sort(entries, better)
 	table.sort(other)
 	return { state = best, entries = entries, known = knows, ready = ready, points = gives, otherProfs = other }

@@ -31,15 +31,35 @@ ns.DEFAULTS = {
 	tooltip = true,      -- verdict lines on item tooltips
 	loot = true,         -- one chat line when a useful material lands in the bags
 	lootAll = false,     -- also announce materials that are of no use to this character
+	cooldown = true,     -- one chat line when the cooldown of a recipe is over and you hold its materials
+	cooldownScreen = true, -- and a picture on the screen for what is ready when you enter the game, or becomes so while you play
 	trainer = true,      -- routes may use recipes you have not learned yet that a trainer teaches or a vendor sells
+	routeBy = "cost",    -- the route takes the cheapest recipes ("cost") or the ones with the fewest materials ("units")
+	trackWhen = "always", -- the materials on the screen: "always", "peace" (out of a fight), "outside" (of dungeons and raids)
+	trackScale = 1,      -- their size; where they are is trackPlace, and trackPlaces for each Edit Mode layout
+	minimap = true,      -- the button at the minimap
+	minimapAngle = 245,  -- where it is, in degrees; the other Forever addons' have their own places (the nearest: 230)
 	click = true,        -- Ctrl + click on a material: its recipes; Ctrl + right click: its route
 	show = {             -- the Recipes page: what is chosen on it; nothing chosen = every recipe
 		view = "all", points = false, mats = false, here = false, -- view: all, known, missing
 		trainer = false, vendor = false, quest = false, drop = false, other = false,
 	},
-	chars = {},          -- [realm-name] = { profs = { [skillLine] = rank }, seen = time }
+	chars = {},          -- [realm-name] = { profs = { [skillLine] = rank }, seen = time, cds = { [spell] = when it is over } }
 	log = {},
 }
+
+-- vendors not everyone finds or may buy from: a route goes to them only when that saves a lot
+ns.HARD_VENDORS = {
+	[11278] = { "önce Scholomance görevleri", "after the Scholomance quests" }, -- Magnus Frostwake
+	[266901] = { "gezgin, her zaman orada değil", "wanders, not always there" }, -- Pexmit
+	[15179] = { "Cenarion Circle itibarı ister", "asks for Cenarion Circle reputation" }, -- Mishta
+	[13278] = { "Hydraxian Waterlords itibarı ister", "asks for Hydraxian Waterlords reputation" }, -- Duke Hydraxis
+}
+-- the rods enchanting takes; one of each is enough, and they are not in the costs of a route
+ns.RODS = { 7421, 7795, 13628, 13702 }
+
+-- materials that are gathered, though a recipe also makes them of many smaller ones: leathers, Elemental Fire
+ns.FOUND = { [2318] = true, [2319] = true, [4234] = true, [4304] = true, [8170] = true, [7068] = true }
 
 -- Skill line ids of the professions the data covers, with fallback names for professions the player lacks
 -- (the game only gives localized names for professions the character has).
@@ -56,6 +76,8 @@ ns.PROFS = {
 	[182] = { "Bitkicilik", "Herbalism" },
 	[393] = { "Deri Yüzme", "Skinning" },
 	[356] = { "Balıkçılık", "Fishing" },
+	[755] = { "Mücevhercilik", "Jewelcrafting" }, -- Retail only, as the next one
+	[773] = { "Hattatlık", "Inscription" },
 }
 -- Professions whose skill comes from gathering, not from crafting: no route for them.
 ns.GATHERING = { [182] = true, [356] = true, [393] = true }
@@ -63,6 +85,8 @@ ns.GATHERING = { [182] = true, [356] = true, [393] = true }
 ns.NO_ROUTE = { [186] = true }
 function ns.profName(skillLine, apiName)
 	if type(apiName) == "string" and apiName ~= "" then return apiName end
+	local b = ns.Branches and ns.Branches[skillLine] -- Retail: "Outland Tailoring"
+	if b then return ns.Compat.branchName(skillLine) or b[3] end
 	local p = ns.PROFS[skillLine]
 	if not p then return "#" .. tostring(skillLine) end
 	return ns.T(ns.L(p[1], p[2]))

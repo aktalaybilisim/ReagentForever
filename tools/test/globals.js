@@ -42,6 +42,7 @@ function walk(n, g) {
 
 let unknownCount = 0;
 for (const f of luaFiles(dir)) {
+	if (f.startsWith("libs/")) continue; // others' code, shipped as it is
 	const g = new Set();
 	const src = fs.readFileSync(path.join(dir, f), "latin1");
 	walk(luaparse.parse(src, { luaVersion: "5.1", encodingMode: "pseudo-latin1", scope: true }), g);

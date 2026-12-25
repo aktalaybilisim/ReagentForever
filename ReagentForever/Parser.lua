@@ -36,6 +36,26 @@ function Parser.hasAll(text, words)
 	return true
 end
 
+-- How long that is, in two units at most and never nothing: "2 d 3 h", "3 h 12 min", "1 min".
+function Parser.span(seconds)
+	local minutes = math.max(math.ceil(seconds / 60), 1)
+	local days, hours = math.floor(minutes / 1440), math.floor(minutes % 1440 / 60)
+	local out = {}
+	if days > 0 then out[1] = ns.L(days .. " gün", days .. " d") end
+	if hours > 0 then out[#out + 1] = ns.L(hours .. " saat", hours .. " h") end
+	if days == 0 and minutes % 60 > 0 then out[#out + 1] = ns.L(minutes % 60 .. " dk", minutes % 60 .. " min") end
+	return table.concat(out, " ")
+end
+
+-- An amount of money as the game's coins: gold, silver, copper. Rounded to what matters next to the largest one: silver from
+-- one gold on, gold from a hundred on.
+function Parser.coins(copper)
+	local c = math.floor(math.abs(copper) + 0.5)
+	local unit = c >= 1000000 and 10000 or c >= 10000 and 100 or 1
+	c = math.floor(c / unit + 0.5) * unit
+	return math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
+end
+
 -- Item id from an item link, an "item:123" string or a plain number ("123").
 function Parser.itemID(s)
 	if type(s) == "number" then return s end

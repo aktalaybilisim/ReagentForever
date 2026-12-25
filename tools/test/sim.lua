@@ -1,337 +1,75 @@
--- A fake game: loads the addon's files in TOC order, fires PLAYER_LOGIN and walks scenarios. Grow the stubs as the
--- addon uses more API; add one scenario per feature, ending in expect(...) so a regression fails `npm test`.
--- sim.js fills %DIR%, %FILES% and %ADDON%.
-local dir, files, ADDON = "%DIR%", %FILES%, "%ADDON%"
-local clock = 1000
-local frames, sent, timers, drivers, combatCalls = {}, {}, {}, {}, {}
-
-local function expect(ok, what)
-	if not ok then error("FAILED: " .. what, 2) end
-	print("  ok  " .. what)
+-- WoW Forever: logs in and walks scenarios (the stubs are in game.lua).
+-- The game's Edit Mode, as LibEditMode (libs/LibEditMode, loaded for real) reads it. Showing EditModeManagerFrame opens it.
+UIParent.GetSize = function() return 1920, 1080 end
+UIParent.GetRect = function() return 0, 0, 1920, 1080 end
+UIParent.GetEffectiveScale = function() return 1 end
+EventRegistry = { _cb = {} }
+function EventRegistry:RegisterCallback(event, fn, owner)
+	self._cb[event] = self._cb[event] or {}
+	table.insert(self._cb[event], function(...) fn(owner, ...) end)
 end
-
--- Protected frame calls blocked by the game during InCombatLockdown(): moving, sizing, showing, hiding or changing
--- attributes on a secure frame or any ancestor holding one. Every violation is recorded in `combatCalls`.
-local GUARDED = {
-	Show = true, Hide = true, SetShown = true, SetPoint = true, ClearAllPoints = true, SetSize = true,
-	SetWidth = true, SetHeight = true, SetScale = true, SetAttribute = true, SetParent = true, SetAllPoints = true,
-	StartMoving = true, StopMovingOrSizing = true, EnableMouse = true, SetFrameLevel = true, SetFrameStrata = true,
-	RegisterForClicks = true, SetAlpha = true,
-}
-local function guard(self, k)
-	if GUARDED[k] and rawget(self, "_protected") and InCombatLockdown and InCombatLockdown() then
-		combatCalls[#combatCalls + 1] = (rawget(self, "_name") or "frame") .. ":" .. k .. "\n" .. debug.traceback("", 3)
+function EventRegistry:TriggerEvent(event, ...) for _, fn in ipairs(self._cb[event] or {}) do fn(...) end end
+EventRegistry.RegisterFrameEventAndCallback = EventRegistry.RegisterCallback
+Mixin = function(t, ...)
+	for _, m in ipairs({ ... }) do for k, v in pairs(m) do t[k] = v end end
+	return t
+end
+CopyTable = function(t)
+	local c = {}
+	for k, v in pairs(t) do c[k] = type(v) == "table" and CopyTable(v) or v end
+	return c
+end
+securecallfunction = function(fn, ...) return fn(...) end
+GenerateClosure = function(fn, ...)
+	local bound = { ... }
+	return function(...) return fn(unpack(bound), ...) end
+end
+Enum.EditModeSettingDisplayType = { Dropdown = 0, Checkbox = 1, Slider = 2 }
+EDIT_MODE_MODERN_SYSTEM_MAP = {} -- the one preset layout here: 1 is "Modern", 2... are the player's
+HEADER_COLON, RESET_TO_DEFAULT, HUD_EDIT_MODE_RESET_POSITION = ":", "Reset To Default", "Reset Position"
+local editLayouts = { active = 1, layouts = {} }
+C_EditMode = { GetLayouts = function()
+	local l = {}
+	for i, name in ipairs(editLayouts.layouts) do l[i] = { layoutName = name } end
+	return { activeLayout = editLayouts.active, layouts = l }
+end }
+CreateUnsecuredObjectPool = function(create, reset)
+	local pool = { free = {}, active = {} }
+	function pool:Acquire()
+		local o = table.remove(self.free)
+		local new = o == nil
+		if new then o = create(self) end
+		self.active[#self.active + 1] = o
+		return o, new
 	end
-end
-
-local function expectNoCombatViolations(what)
-	if #combatCalls > 0 then
-		error("FAILED: " .. (what or "combat lockdown violation") .. "\n" .. table.concat(combatCalls, "\n"), 2)
-	end
-	print("  ok  " .. (what or "no combat lockdown violations"))
-end
-
--- Every frame, texture and font string: methods are no-ops unless listed. Capitalized fields that templates provide
--- as child objects (button.Text, frame.TabSystem) must be nil, or code that does `if f.Text then f.Text:SetText()`
--- calls a function as a table.
-local FIELDS = { Text = true, TabSystem = true, NineSlice = true, Bg = true, TitleText = true, CloseButton = true, Instructions = true }
-local frameStub
-local function frameMethod(k)
-	if k == "SetScript" then return function(self, ev, fn) self["_" .. ev] = fn end end
-	if k == "GetScript" then return function(self, ev) return self["_" .. ev] end end
-	if k == "HookScript" then return function(self, ev, fn)
-		local old = self["_" .. ev]
-		self["_" .. ev] = function(...) if old then old(...) end fn(...) end
-	end end
-	if k == "RegisterEvent" then return function(self, ev) self._events = self._events or {}; self._events[ev] = true end end
-	if k == "UnregisterEvent" then return function(self, ev) if self._events then self._events[ev] = nil end end end
-	if k == "CreateTexture" or k == "CreateFontString" or k == "CreateAnimationGroup" then return function() return frameStub() end end
-	if k == "SetVertexColor" then return function(self, ...) self._tint = { ... } end end
-	if k == "SetText" then return function(self, s) self._text = s end end
-	if k == "GetText" then return function(self) return self._text end end
-	if k == "SetAttribute" then return function(self, a, v) self["@" .. a] = v end end
-	if k == "GetAttribute" then return function(self, a) return self["@" .. a] end end
-	if k == "SetPoint" then return function(self, ...) self._pt = { ... } end end
-	if k == "GetPoint" then return function(self)
-		if self._pt then return unpack(self._pt) end
-		return "CENTER", nil, "CENTER", 0, 0
-	end end
-	if k == "GetParent" then return function(self) return rawget(self, "_parent") end end
-	if k == "SetParent" then return function(self, p) self._parent = p end end
-	if k == "GetFrameLevel" then return function() return 1 end end
-	if k == "SetSize" then return function(self, w, h) self._w, self._h = w, h end end
-	if k == "SetWidth" then return function(self, w) self._w = w end end
-	if k == "SetHeight" then return function(self, h) self._h = h end end
-	if k == "GetWidth" then return function(self) return self._w or 100 end end
-	if k == "GetHeight" then return function(self) return self._h or 100 end end
-	if k == "SetScale" then return function(self, v) self._scale = v end end
-	if k == "GetScale" then return function(self) return self._scale or 1 end end
-	if k == "GetVerticalScroll" then return function(self) return self._scroll or 0 end end
-	if k == "SetVerticalScroll" then return function(self, v)
-		self._scroll = v
-		if self._OnVerticalScroll then self._OnVerticalScroll(self, v) end
-	end end
-	if k == "SetChecked" then return function(self, v) self._checked = v and true or false end end
-	if k == "GetChecked" then return function(self) return self._checked or false end end
-	if k == "GetLeft" or k == "GetTop" then return function() return 100 end end
-	if k == "IsShown" or k == "IsVisible" then return function(self) return self._shown ~= false end end
-	if k == "Show" then return function(self)
-		local was = self._shown ~= false
-		self._shown = true
-		if not was and self._OnShow then self._OnShow(self) end
-	end end
-	if k == "Hide" then return function(self)
-		local was = self._shown ~= false
-		self._shown = false
-		if was and self._OnHide then self._OnHide(self) end
-	end end
-	if k == "SetShown" then return function(self, v)
-		if v then self:Show() else self:Hide() end
-	end end
-	if k == "GetName" then return function(self) return self._name end end
-	if k == "GetChildren" or k == "GetRegions" then return function() end end
-	if FIELDS[k] or not k:match("^%u") then return nil end
-	return function() end
-end
-
-frameStub = function(name, parent)
-	local f = { _name = name, _parent = parent, _shown = true }
-	frames[#frames + 1] = f
-	return setmetatable(f, { __index = function(_, k)
-		local fn = frameMethod(k)
-		if type(fn) ~= "function" or not GUARDED[k] then return fn end
-		return function(self, ...) guard(self, k) return fn(self, ...) end
-	end })
-end
-
--- Fires an event at every frame that registered it, like the game.
-local function fire(event, ...)
-	for _, f in ipairs(frames) do
-		if f._events and f._events[event] and f._OnEvent then f._OnEvent(f, event, ...) end
-	end
-end
-
--- Advances simulated clock (seconds).
-local function advance(seconds)
-	clock = clock + (seconds or 1)
-end
-
--- Runs the C_Timer callbacks queued so far (and the ones they queue), at most `rounds` times.
--- Any error inside a timer callback fails the simulation immediately.
-local function runTimers(rounds)
-	for _ = 1, rounds or 5 do
-		local now = timers
-		timers = {}
-		if #now == 0 then return end
-		for _, item in ipairs(now) do
-			if not item._cancelled then
-				local ok, err = pcall(item.fn, item)
-				if not ok then error("timer error: " .. tostring(err), 2) end
-			end
+	function pool:ReleaseAll()
+		for _, o in ipairs(self.active) do
+			if reset then reset(self, o) end
+			self.free[#self.free + 1] = o
 		end
+		self.active = {}
+	end
+	return pool
+end
+do
+	local create = CreateFrame
+	CreateFrame = function(kind, name, parent, template)
+		local f = create(kind, name, parent, template)
+		if type(template) == "string" and template:find("^EditModeSystemSelection") then -- Edit Mode's box over a frame
+			f.parent = parent
+			f.ShowHighlighted = function(self) self.isSelected = false; self:Show() end
+			f.ShowSelected = function(self) self.isSelected = true; self:Show() end
+		end
+		return f
 	end
 end
+EditModeManagerFrame, EditModeSystemSettingsDialog = frameStub("EditModeManagerFrame"), frameStub("EditModeSystemSettingsDialog")
+EditModeManagerFrame:Hide()
+EditModeManagerFrame.IsSnapEnabled = function() return true end
+EditModeManagerFrame.Grid = frameStub("EditModeGrid")
+EditModeManagerFrame.Grid:Hide()
 
--- ---------------------------------------------------------------------------------------------
--- WoW Lua 5.1 standard globals (fengari runs Lua 5.3)
-
-tinsert, tremove = table.insert, table.remove
-unpack = unpack or table.unpack
-format = string.format
-strmatch, strfind, strsub, strlower, strupper = string.match, string.find, string.sub, string.lower, string.upper
-function wipe(t) for k in pairs(t) do t[k] = nil end return t end
-function strtrim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
-function strsplit(sep, s, max)
-	local out, n, i = {}, 0, 1
-	while true do
-		if max and n >= max - 1 then out[#out + 1] = s:sub(i); break end
-		local a, b = s:find(sep, i, true)
-		if not a then out[#out + 1] = s:sub(i); break end
-		out[#out + 1] = s:sub(i, a - 1)
-		n, i = n + 1, b + 1
-	end
-	return unpack(out)
-end
-function strjoin(sep, ...) return table.concat({ ... }, sep) end
-if not bit then
-	bit = {
-		band = function(a, b) return a & b end,
-		bor = function(a, b) return a | b end,
-		bxor = function(a, b) return a ~ b end,
-		lshift = function(a, n) return a << n end,
-		rshift = function(a, n) return a >> n end,
-	}
-end
-
--- ---------------------------------------------------------------------------------------------
--- The game API the addon uses (grow this list)
-
-GetTime = function() return clock end
-time, date = os.time, os.date
-UIParent, GameTooltip, Minimap = frameStub("UIParent"), frameStub("GameTooltip"), frameStub("Minimap")
-CreateFrame = function(_, name, parent, template)
-	local f = frameStub(name, parent)
-	if name then _G[name] = f end
-	-- A secure frame and every ancestor holding it are protected in combat.
-	if type(template) == "string" and template:find("Secure") then
-		local p = f
-		while p and p ~= UIParent do rawset(p, "_protected", true); p = rawget(p, "_parent") end
-	end
-	return f
-end
-CreateFont = function() return frameStub() end
-RegisterStateDriver = function(f, kind, cond) drivers[#drivers + 1] = { f = f, kind = kind, cond = cond } end
-UnregisterStateDriver = function(f, kind) drivers[#drivers + 1] = { f = f, kind = kind, cond = false } end
-hooksecurefunc = function(tbl, name, fn)
-	if type(tbl) == "string" then name, fn, tbl = tbl, name, _G end
-	local old = tbl[name]
-	tbl[name] = function(...) local r = { old(...) }; fn(...); return unpack(r) end
-end
-issecretvalue = function() return false end
-UISpecialFrames, StaticPopupDialogs = {}, {}
-StaticPopup_Show = function(which, a1, a2, data) print("  popup: " .. which .. " " .. tostring(a1)) end
-InCombatLockdown = function() return false end
-BackdropTemplateMixin = {}
-C_Timer = {
-	After = function(_, fn)
-		timers[#timers + 1] = { fn = fn }
-	end,
-	NewTicker = function(_, fn)
-		local handle = { fn = fn, Cancel = function(self) self._cancelled = true end }
-		timers[#timers + 1] = handle
-		return handle
-	end,
-}
-DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) print("  [chat] " .. m) end }
-SendChatMessage = function(msg, kind, _, target) sent[#sent + 1] = kind .. " " .. tostring(target) .. ": " .. msg end
-Ambiguate = function(name) return type(name) == "string" and name:gsub("%-.+$", "") or name end
-UnitName = function(u) if u == "player" then return "Mage" end end
-UnitFactionGroup = function() return "Horde" end
-UnitClass = function() return "Mage", "MAGE" end
-UnitLevel = function() return 60 end
-UnitFullName = function() return "Mage", "Last" end
-INVTYPE_CHEST = "Chest"
-IsInGroup, IsInRaid = function() return false end, function() return false end
-GetNumGroupMembers = function() return 0 end
-UnitExists = function(u) return u == "player" end
-GetRealZoneText = function(map) return map and ("Dungeon" .. map) or "Orgrimmar" end
-local pin, mapOpen, playerMap, noPins = nil, nil, 1454, {} -- the game's map pin, the map it was opened on, maps without pins
-UiMapPoint = { CreateFromCoordinates = function(map, x, y) return { uiMapID = map, position = { x = x, y = y } } end }
-C_Map = {
-	GetMapInfo = function(map) return { name = "Zone" .. map } end,
-	GetBestMapForUnit = function() return playerMap end,
-	CanSetUserWaypointOnMap = function(map) return not noPins[map] end,
-	SetUserWaypoint = function(point)
-		assert(point.position.x >= 0 and point.position.x <= 1 and point.position.y >= 0 and point.position.y <= 1, "pin outside the map")
-		pin = { map = point.uiMapID, x = point.position.x, y = point.position.y }
-		return true
-	end,
-	OpenWorldMap = function(map) mapOpen = map; WorldMapFrame:Show() end,
-}
-WorldMapFrame = frameStub("WorldMapFrame")
-WorldMapFrame:Hide()
-C_SuperTrack = { SetSuperTrackedUserWaypoint = function(on) pin.followed = on end }
-C_QuestLog = { GetTitleForQuestID = function() end }
-GetMoney = function() return 0 end
-GetItemCount = function() return 0 end
-GetItemInfo = function(id) return "Item" .. tostring(id) end
-GetSpellInfo = function(id) return "Spell" .. tostring(id) end
-IsSpellKnown = function() return false end
-C_Container = { GetContainerNumSlots = function() return 0 end }
-NUM_BAG_SLOTS = 4
-SlashCmdList = {}
-
-
--- ---------------------------------------------------------------------------------------------
--- ReagentForever: the profession, item, bag and tooltip API it reads (WoW Forever shapes)
-
-WOW_PROJECT_ID = 18
-local chat = {}
-DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) chat[#chat + 1] = m; print("  [chat] " .. m) end }
-local inCombat = false
-InCombatLockdown = function() return inCombat end
-local SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
-issecretvalue = function(v) return v == SECRET end
-GetRealmName = function() return "Sim" end
-local shift = false
-IsShiftKeyDown = function() return shift end
-local ctrl, mouse = false, "LeftButton"
-IsControlKeyDown = function() return ctrl end
-IsAltKeyDown = function() return false end
-GetMouseButtonClicked = function() return mouse end
-HandleModifiedItemClick = function() return false end -- the game's: Ctrl + click a material dresses up nothing
-local profs = {}        -- { { name, rank, max, skillLine }, ... } in GetProfessions order
-GetProfessions = function()
-	local out = {}
-	for i = 1, #profs do out[i] = i end
-	return unpack(out)
-end
-GetProfessionInfo = function(i)
-	local p = profs[i]
-	return p[1], 7000 + p[4], p[2], p[3], 0, 0, p[4]
-end
-local knownSpells = {}
-local opened            -- the recipe the profession window was opened on
-C_TradeSkillUI = {
-	GetRecipeInfo = function(spell) return { learned = knownSpells[spell] == true } end,
-	OpenRecipe = function(spell) opened = spell end,
-}
-IsPlayerSpell = function(spell) return knownSpells[spell] == true end
-C_SpellBook = { IsSpellKnown = function(spell) return knownSpells[spell] == true end }
-local bag = {}          -- { { itemID, stackCount }, ... } slots of bag 0
-local reagentBag = {}   -- slots of bag 5, the reagent bag
-NUM_TOTAL_EQUIPPED_BAG_SLOTS = 5
-C_Container = {
-	GetContainerNumSlots = function(b) return b == 0 and #bag or b == 5 and #reagentBag or 0 end,
-	GetContainerItemInfo = function(b, slot)
-		local s = b == 0 and bag[slot] or b == 5 and reagentBag[slot]
-		if s then return { itemID = s[1], stackCount = s[2] } end
-	end,
-}
-local bank = {}
-C_Item = {
-	GetItemNameByID = function(id) return "Item" .. id end,
-	GetItemCount = function(id, withBank)
-		local n = 0
-		for _, s in ipairs(bag) do if s[1] == id then n = n + s[2] end end
-		for _, s in ipairs(reagentBag) do if s[1] == id then n = n + s[2] end end
-		return n + (withBank and (bank[id] or 0) or 0)
-	end,
-	RequestLoadItemDataByID = function() end,
-	GetItemIconByID = function(id) return 100000 + id end,
-	GetItemQualityByID = function() return 1 end,
-	GetItemInfoInstant = function(id) return id, "Armor", "Cloth", "INVTYPE_CHEST", 100000 + id end,
-	GetItemInfo = function(id) return "Item" .. id, "|cffffffff|Hitem:" .. id .. "|h[Item" .. id .. "]|h|r" end,
-}
-C_Spell = { GetSpellName = function(id) return "Spell" .. id end, GetSpellTexture = function(id) return 500000 + id end }
-local tooltipCalls = {}
-Enum = { TooltipDataType = { Item = 0 } }
-TooltipDataProcessor = { AddTooltipPostCall = function(kind, fn) tooltipCalls[#tooltipCalls + 1] = fn end }
-local function newTip()
-	local t = { lines = {} }
-	function t:AddLine(text) self.lines[#self.lines + 1] = text end
-	function t:AddDoubleLine(l, r) self.lines[#self.lines + 1] = l .. " || " .. r end
-	function t:IsForbidden() return false end
-	return t
-end
--- lines: all of them; head: the verdict; body: what stands under it, as one text.
-local function showTip(id, t)
-	t = t or newTip()
-	clock = clock + 3 -- what you hold is asked again after two seconds
-	for _, fn in ipairs(tooltipCalls) do fn(t, { id = id }) end
-	t.head, t.body = t.lines[3] or "", table.concat(t.lines, "\n", 4)
-	return t
-end
-
--- ---------------------------------------------------------------------------------------------
--- Load the addon like the game: every file gets (addon name, shared namespace table)
-
-local ns = {}
-for _, f in ipairs(files) do
-	local chunk, err = loadfile(dir .. "/" .. f)
-	if not chunk then error("load " .. f .. ": " .. tostring(err)) end
-	chunk(ADDON, ns)
-end
+local ns = loadAddon()
 fire("ADDON_LOADED", ADDON)
 fire("PLAYER_LOGIN")
 fire("PLAYER_ENTERING_WORLD", true, false)
@@ -583,12 +321,12 @@ expect(opened == nil, "not in combat")
 inCombat = false
 local wanted = missingRow.spell
 missingRow._OnEnter(missingRow)
-missingRow._OnClick(missingRow)
-expect(opened == nil and detail:IsShown() and detail.list.rows[1].spell == wanted, "on a missing one: its own page, the game's window is left alone")
+missingRow._OnClick(missingRow, "LeftButton")
+expect(opened == nil and pin == nil and detail:IsShown() and detail.list.rows[1].spell == wanted, "a click on a missing one: its own page, no map")
 expect(inDetail("heading")[1] == "Where to learn it" and #inDetail("line") > 0, "where it is learned: " .. ns.Parser.stripEscapes(inDetail("line")[1][1]))
 expect(#inDetail("material") == #ns.Recipes[wanted][F.REAGENTS] / 2 and inDetail("material")[1].need == ns.Recipes[wanted][F.REAGENTS][2], "and what it takes")
 local n = #detail.list.entries
-detail.list.rows[1]._OnClick(detail.list.rows[1])
+detail.list.rows[1]._OnClick(detail.list.rows[1], "RightButton")
 expect(#detail.list.entries == n, "another click on it changes nothing")
 detail.back._OnClick(detail.back)
 expect(detail.list.rows[1].item == faItem, "Back: the material again")
@@ -1039,7 +777,67 @@ do
 	local lines = {}
 	for _, t in ipairs(UI.frame.pages[2].tiles) do if t:IsShown() then lines[t.line] = true end end
 	expect(lines[185] and lines[202] and not lines[186], "Route: no Mining, its points come from the veins")
-	expect(rowsOf(2, "note")[1] and rowsOf(2, "note")[1].text:GetText():find("a quest gives the next rank", 1, true) ~= nil, "and at the cap it names the quest")
+	-- the Route page: how the next rank is learned, with a pin for the one to go to
+	local function onRoute() -- everything it says, and the first place
+		local list, said, place = UI.frame.pages[2].list, {}, nil
+		for i = 1, #list.entries do
+			local e = list.entries[i]
+			list.scroll:SetVerticalScroll(e.y)
+			for _, r in ipairs(list.rows) do
+				if r.text then said[r.text:GetText() or ""] = true end
+				if r.right then said[r.right:GetText() or ""] = true end
+				if r.kind == "place" and not place then place = r.place end
+			end
+		end
+		local all = {}
+		for text in pairs(said) do all[#all + 1] = ns.Parser.stripEscapes(text) end
+		return table.concat(all, "\n"), place
+	end
+	local function has(all, ...) for _, x in ipairs({ ... }) do if not all:find(x, 1, true) then return false, x end end return true end
+	local tiles = UI.frame.pages[2].tiles
+	local function choose(line) for _, t in ipairs(tiles) do if t:IsShown() and t.line == line then t._OnClick(t) end end end
+	choose(185)
+	local all, place = onRoute()
+	expect(has(all, "Do now: Learn the Artisan rank", "Clamlette Surprise", "To Gadgetzan You Go!", "Level 35", "Skill 225", "Still to get", "Next"), "Cooking 225/225: the quest that gives Artisan, and the one that leads to it")
+	expect(place and place.name == "Dirge Quikcleave", "first the one who gives the rank: " .. tostring(place and place.name))
+	expect(has(all, "Item7974", "Item12207", "Item8932"), "and what he asks for")
+	local ranks = UI.frame.pages[2].ranks
+	ranks[2]._OnClick(ranks[2])
+	expect(has(onRoute(), "This rank is done: Journeyman"), "a rank behind you is done")
+	ranks[4]._OnClick(ranks[4])
+	choose(202)
+	profs[3][2], profs[3][3] = 225, 225
+	fire("SKILL_LINES_CHANGED"); runTimers()
+	all, place = onRoute()
+	expect(has(all, "Learn the Artisan rank", "Skill 200", "Training fee") and place.name == "Buzzek Bracketswing", "Engineering: the only trainer of Artisan, " .. place.name)
+	profs[3][2], profs[3][3] = 150, 150
+	fire("SKILL_LINES_CHANGED"); runTimers()
+	ranks[3]._OnClick(ranks[3])
+	all, place = onRoute()
+	expect(has(all, "Learn the Expert rank", "Level 20", "Skill 125", "Roxxik"), "at 150 the trainers of Expert of your side")
+	expect(not all:find("Springspindle", 1, true), "not the other side's")
+	expect(has(all, "Recipes from quests in this rank"), "and the recipes that quests give")
+	profs[3][2], profs[3][3] = 75, 75
+	fire("SKILL_LINES_CHANGED"); runTimers()
+	ranks[2]._OnClick(ranks[2])
+	local n = 0
+	for _, e in ipairs(UI.frame.pages[2].list.entries) do if e.kind == "place" and e.arg.source == "trainer" and not e.arg.indent then n = n + 1 end end
+	expect(n == 3, "of the many who teach Journeyman the nearest three")
+	for line in pairs({ [164] = 1, [165] = 1, [171] = 1, [197] = 1, [202] = 1, [333] = 1, [185] = 1, [129] = 1 }) do
+		for _, mine in ipairs({ "H", "A" }) do
+			local side, lost = ns.Compat.side, nil
+			ns.Compat.side = function() return mine end
+			for step = 1, 4 do
+				local way = S.rankWay(line, step)
+				local go = way and (way.who[1] or way.quests and way.quests[1] and way.quests[1].giver)
+				if not (go and go.place.text ~= "") then lost = step end
+			end
+			ns.Compat.side = side
+			expect(not lost, ns.profName(line) .. " " .. mine .. ": every rank has someone to go to; missing: " .. tostring(lost))
+		end
+	end
+	profs[3][2], profs[3][3] = 210, 225
+	fire("SKILL_LINES_CHANGED"); runTimers()
 	UI.toggle(3)
 	lines = {}
 	for _, t in ipairs(UI.frame.pages[3].tiles) do if t:IsShown() then lines[t.line] = true end end
@@ -1055,17 +853,30 @@ do
 	fire("SPELLS_CHANGED"); runTimers()
 
 	profs = { { "Cooking", 260, 300, 185 } }
-	fire("SKILL_LINES_CHANGED"); runTimers()
+	local dishes = {} -- none known: what an earlier scenario learned would do
+	for spell in pairs(knownSpells) do if ns.Recipes[spell] and ns.Recipes[spell][F.SKILL] == 185 then dishes[spell] = true end end
+	for spell in pairs(dishes) do knownSpells[spell] = nil end
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); runTimers()
 	local route = S.route(185)
 	local bought
-	for _, step in ipairs(route.plan.steps) do if step.how == "vendor" then bought = bought or step end end
-	expect(route.plan.reached == 300 and bought ~= nil, "Cooking 260 > 300: the route buys a recipe on the way")
+	for _, step in ipairs(route.steps) do if step.how == "vendor" then bought = bought or step end end
+	expect(route.reached == 300 and bought ~= nil, "Cooking 260 > 300: the route buys a recipe on the way")
 	UI.toggle(2)
 	local said
+	local list = UI.frame.pages[2].list
+	for _, e in ipairs(list.entries) do
+		if e.kind == "step" and e.arg.step and e.arg.step.spell == bought.spell then
+			list.scroll:SetVerticalScroll(e.y)
+			for _, r in ipairs(list.rows) do if r.kind == "step" and r.spell == bought.spell then r._OnClick(r, "LeftButton") break end end
+			break
+		end
+	end
 	for _, r in ipairs(rowsOf(2, "recipe")) do if r.spell == bought.spell then said = r.learn:GetText() end end
-	expect(said and said:find("Buy it first: ", 1, true) ~= nil, "and says where: " .. ns.Parser.stripEscapes(tostring(said)))
+	for _, r in ipairs(rowsOf(2, "opened")) do if r.spell == bought.spell then said = r.name:GetText() end end
+	expect(said and said:find("Buy the recipe from a vendor:", 1, true) ~= nil and #rowsOf(2, "place") > 0, "and says where: " .. ns.Parser.stripEscapes(tostring(said)))
 	UI.toggle(2)
 	profs = kept
+	for spell in pairs(dishes) do knownSpells[spell] = true end
 	fire("SKILL_LINES_CHANGED"); runTimers()
 	expect(#ReagentForeverDB.log == 0, "no errors logged (" .. tostring(ReagentForeverDB.log[1]) .. ")")
 end
@@ -1184,13 +995,1583 @@ do
 	expect(#ReagentForeverDB.log == 0, "no errors logged (" .. tostring(ReagentForeverDB.log[1]) .. ")")
 end
 
+-- 8e. The minimap button: a click opens the window, Shift + left click hides it, dragging moves it.
+do
+	local UI, b = ns.UI, ReagentForeverMinimapButton
+	if UI.isShown() then UI.toggle() end
+	expect(b and b:GetParent() == Minimap and b:IsShown(), "there is a button at the minimap")
+	b._OnClick(b, "LeftButton")
+	expect(UI.isShown(), "left click opens the window")
+	b._OnClick(b, "LeftButton")
+	expect(not UI.isShown(), "and closes it")
+	b._OnClick(b, "RightButton")
+	expect(UI.isShown(), "right click opens it too")
+	UI.toggle()
+	local tip = {}
+	local old = GameTooltip
+	GameTooltip = setmetatable({ AddLine = function(_, s) tip[#tip + 1] = s end }, { __index = function() return function() end end })
+	b._OnEnter(b)
+	GameTooltip = old
+	expect(table.concat(tip, "\n"):find("Shift + left click: hide this button", 1, true) ~= nil, "its tooltip says what the clicks do")
+	b._OnDragStart(b)
+	cursor[1], cursor[2] = 500, 900
+	b._OnUpdate(b)
+	b._OnDragStop(b)
+	local _, _, _, x, y = b:GetPoint()
+	expect(math.abs(ReagentForeverDB.minimapAngle - 90) < 0.01 and math.abs(x) < 0.01 and y > 50 and b._OnUpdate == nil, "dragged to the top it stays there")
+	GetMinimapShape = function() return "SQUARE" end
+	cursor[1], cursor[2] = 900, 900
+	b._OnDragStart(b); b._OnUpdate(b); b._OnDragStop(b)
+	_, _, _, x, y = b:GetPoint()
+	expect(x > 45 and y > 45, "in the corner of a square minimap")
+	GetMinimapShape = nil
+	shift = true
+	local before = #chat
+	b._OnClick(b, "LeftButton")
+	shift = false
+	expect(not b:IsShown() and not UI.isShown() and ReagentForeverDB.minimap == false and #chat == before + 1
+		and chat[#chat]:find("/rf minimap", 1, true) ~= nil, "Shift + left click hides it and says how to bring it back")
+	SlashCmdList.REAGENTFOREVER("minimap")
+	expect(b:IsShown() and ReagentForeverDB.minimap == true, "/rf minimap brings it back")
+	UI.showMinimap(false)
+	expect(not b:IsShown(), "and so does the box in the settings, both ways")
+	UI.showMinimap(true)
+end
+
+-- 8f. Cooldowns: Mooncloth, the transmutes that share one, and the Salt Shaker. The game is asked through both of its
+-- functions; until it has said something nothing is called ready. What is saved holds without it, for alts too.
+do
+	local kept, keptBag, MOON, FELCLOTH, page5 = profs, bag, 18560, 14256, UI.COOLDOWNS
+	local rec = function() return ReagentForeverDB.chars["Sim-Mage Last"].cds end
+	local function plain(s) return (ns.Parser.stripEscapes(s or ""):gsub(" +", " ")) end
+	local function look() fire("TRADE_SKILL_LIST_UPDATE"); runTimers() end
+	local function window(line) cool.window = line; fire("TRADE_SKILL_SHOW"); look() end
+	local function cast(spell) fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-1", spell); runTimers() end
+	local function tipOf(item, withShift)
+		shift = withShift or false
+		local body = plain(showTip(item).body)
+		shift = false
+		return body
+	end
+	local function pageText()
+		local out = {}
+		for _, r in ipairs(UI.frame.pages[page5].list.rows) do
+			out[#out + 1] = r.kind .. "| " .. plain(r.kind == "cooldown" and r.name:GetText() .. " | " .. r.time:GetText() .. " | " .. r.learn:GetText()
+				or r.text:GetText() .. (r.right and " | " .. (r.right:GetText() or "") or ""))
+		end
+		return table.concat(out, "\n")
+	end
+	if UI.isShown() then UI.toggle() end
+
+	profs, bag = { { "Tailoring", 260, 300, 197 } }, {}
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(not tipOf(FELCLOTH):find("(cooldown)", 1, true), "Felcloth, Mooncloth not learned: nothing about its cooldown")
+	SlashCmdList.REAGENTFOREVER("cd")
+	expect(UI.isShown() and UI.frame.pages[page5]:IsShown() and pageText():find("knows no recipe with a cooldown", 1, true) ~= nil, "/rf cd opens the page, which says what it is for")
+	knownSpells[MOON] = true
+	fire("NEW_RECIPE_LEARNED", MOON); runTimers()
+	expect(tipOf(FELCLOTH):find("Spell18560 (cooldown) || open the profession window once", 1, true) ~= nil, "learned, the game says nothing: not called ready")
+	expect(pageText():find("Waiting (1)", 1, true) and pageText():find("cooldown| Spell18560 | open the profession window once", 1, true), "nor on the page")
+	cool.linked = true
+	window(197)
+	expect(rec()[MOON] == nil, "someone else's profession window says nothing about yours")
+	cool.linked, cool.window = false, 333
+	look()
+	expect(rec()[MOON] == nil, "nor does the window of another profession")
+	local said = #chat
+	window(197)
+	expect(rec()[MOON] == 0 and tipOf(FELCLOTH):find("Spell18560 (cooldown) || ready", 1, true) ~= nil and #chat == said, "the window open and no cooldown: ready, without a chat line")
+	bag = { { FELCLOTH, 5 } }
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(pageText():find("Ready (1)", 1, true) and pageText():find("cooldown| Spell18560 | ready | Materials for 2", 1, true), "on the page: ready, and for how many the materials are")
+
+	-- made
+	said = #chat
+	cast(MOON)
+	cool.window = nil
+	expect(tipOf(FELCLOTH):find("Spell18560 (cooldown) || 3 d 23 h left", 1, true) ~= nil, "made: 3 d 23 h left at once, before the game says it")
+	expect(pageText():find("Waiting (1)", 1, true) and pageText():find("Spell18560 | 3 d 23 h left", 1, true), "and on the page")
+	local bar = UI.frame.pages[page5].list.rows[2]
+	expect(bar.cells[1].item == FELCLOTH and bar.cells[1].count:GetText():find("5/2", 1, true) ~= nil, "with its material beside it")
+	opened = nil
+	bar._OnEnter(bar); bar._OnClick(bar)
+	expect(opened == MOON, "a click opens it in the profession window")
+	window(197)
+	clock = clock + 5
+	look()
+	expect(rec()[MOON] > GetServerTime() + 341000, "the window open and the game still silent, some seconds after the craft: it waits")
+	cool.window = nil
+	clock = clock + 55
+	look()
+	expect(rec()[MOON] > GetServerTime() + 341000, "a minute later, the window closed and the game silent: it still waits")
+	cool.recipe[MOON] = clock + 100000.4
+	window(197)
+	expect(math.abs(rec()[MOON] - GetServerTime() - 100000) <= 1, "the game says another time: that one counts")
+	local at = rec()[MOON]
+	local start, moved = clock, false
+	for i = 1, 10 do -- the game's clock has fractions, the server's has none
+		clock = start + i * 0.3
+		look()
+		moved = moved or rec()[MOON] ~= at
+	end
+	clock = start + 3
+	expect(not moved, "looking at the same cooldown again and again saves the same moment")
+	cool.recipe[MOON], cool.window = nil, nil
+	fire("TRADE_SKILL_LIST_UPDATE"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(rec()[MOON] == at and #chat == said, "still waiting after all that, no chat line so far")
+
+	-- over
+	bag = { { FELCLOTH, 1 } }
+	clock = clock + 100001
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(#chat == said and tipOf(FELCLOTH):find("(cooldown) || ready", 1, true) ~= nil, "over, but one Felcloth is not enough: ready, no chat line")
+	bag = { { FELCLOTH, 4 } }
+	inCombat = true
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(#chat == said, "the materials are there, in combat: held back")
+	inCombat = false
+	fire("PLAYER_REGEN_ENABLED"); runTimers()
+	local function told(what) local n = 0; for i = said + 1, #chat do if chat[i]:find(what, 1, true) then n = n + 1 end end return n end
+	expect(told("Spell18560|r: its cooldown is over and you have the materials.") == 1, "then one line: " .. plain(chat[#chat]))
+	fire("BAG_UPDATE_DELAYED"); runTimers(); look()
+	expect(told("its cooldown is over") == 1 and ns.State.readyAt(MOON) == 0 and rec()[MOON] > 0, "only once, and it stays known as one this character makes")
+	cast(MOON)
+	clock = clock + 400000
+	ReagentForeverDB.cooldown = false
+	fire("PLAYER_ENTERING_WORLD", true, false); runTimers()
+	ReagentForeverDB.cooldown = true
+	fire("PLAYER_ENTERING_WORLD", true, false); runTimers()
+	expect(told("its cooldown is over") == 1 and ns.State.readyAt(MOON) == 0, "turned off in the settings: no line, nor a late one when it is turned on again")
+	cast(MOON)
+	clock = clock + 400000
+	bag = {}
+	BagForeverDB = { realms = { PvP = { ["Mage Last"] = { updated = 1, bank = { [6] = { items = { FELCLOTH .. ";8" } } } } } } }
+	fire("PLAYER_ENTERING_WORLD", true, false); runTimers()
+	expect(told("its cooldown is over and the materials are in your bank") == 1, "it ended while you were away: told after the login, also that the Felcloth is in the bank")
+	BagForeverDB = nil
+
+	-- what the spell says without any window, and the pauses that are no cooldown
+	cool.spell[MOON] = { clock, 1.5 }
+	look()
+	expect(ns.State.readyAt(MOON) == 0, "the pause after every spell is no cooldown")
+	cool.spell[MOON] = { clock - 5000, 342000 }
+	look()
+	expect(math.abs(rec()[MOON] - GetServerTime() - 337000) <= 1, "the spell's own cooldown is read without the window")
+	cool.spell[MOON] = { clock - 5000 + 2 ^ 32 / 1000, 342000 }
+	look()
+	expect(math.abs(rec()[MOON] - GetServerTime() - 337000) <= 1, "also one that began before the computer was started")
+	at = rec()[MOON]
+	cool.spell[MOON], cool.window = { SECRET, SECRET }, 197
+	look()
+	clock = clock + 5
+	look()
+	expect(rec()[MOON] == at and #ReagentForeverDB.log == 0, "hidden, as in combat: no error, and not taken for none")
+	cool.spell[MOON], cool.window = nil, nil
+	look()
+	expect(rec()[MOON] == at, "without the window a game that names none is not believed against what is saved")
+	said = #chat
+	bag = { { FELCLOTH, 4 } }
+	cool.changing = true
+	window(197)
+	clock = clock + 5
+	look()
+	expect(rec()[MOON] == at, "nor while the window goes from one profession to another")
+	cool.changing = false
+	look()
+	expect(rec()[MOON] == at, "with the window, once can be a list that is not there yet")
+	clock = clock + 5
+	look()
+	expect(rec()[MOON] == 0 and #chat == said, "twice, some seconds apart, is believed: ready, but nothing ended, so no chat line")
+	cool.recipe[MOON], cool.window = clock + 40, nil
+	rec()[MOON] = nil
+	window(197)
+	expect(rec()[MOON] == nil, "40 seconds left of something not known before: not called ready")
+	cool.recipe[MOON], cool.window, bag = nil, nil, {}
+	look()
+
+	-- the transmutes
+	local ARCANITE, LEGION, AIR, GOLD = 17187, 1317279, 17559, 11479
+	for _, spell in ipairs({ ARCANITE, LEGION, AIR, GOLD }) do knownSpells[spell] = true end
+	profs, bag = { { "Alchemy", 300, 300, 171 } }, { { 7082, 3 } }
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(rec()[MOON] == nil, "Tailoring unlearned: its cooldown is forgotten")
+	expect(rec()[GOLD] == nil, "the transmutes are not known yet")
+	cool.spell[ARCANITE] = { clock - 100, 169200 }
+	look(); look()
+	expect(rec()[ARCANITE] > GetServerTime() and rec()[GOLD] == 0, "the game names one from before the login without the window: so it names them all, and Iron to Gold is ready")
+	cool.spell[ARCANITE] = nil
+	window(171)
+	clock = clock + 5
+	look()
+	expect(pageText():find("Ready (2)", 1, true) and pageText():find("cooldown| Spell17559 +2 | ready | Materials for 3", 1, true) and pageText():find("cooldown| Spell11479 | ready | Materials missing", 1, true),
+		"transmutes that share a cooldown are one row, with the one you hold the materials for; Iron to Gold has its own")
+	bag = { { 7082, 3 }, { 12359, 1 }, { 12363, 1 } }
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(pageText():find("Spell17187 +2 | ready | Materials for 1, and for 1 other recipe", 1, true) ~= nil, "materials for two of them: the one with the longest cooldown, and that there is another")
+	local GT, lines = GameTooltip, {}
+	GameTooltip = setmetatable({ AddLine = function(_, s) lines[#lines + 1] = plain(s) end, AddDoubleLine = function(_, l, r) lines[#lines + 1] = plain(l) .. " || " .. plain(r) end },
+		{ __index = function() return function() end end })
+	local row = UI.frame.pages[page5].list.rows[2]
+	row._OnEnter(row)
+	GameTooltip = GT
+	lines = table.concat(lines, "\n")
+	expect(lines:find("They share one cooldown", 1, true) and lines:find("Spell17559 || materials at hand", 1, true) and lines:find("Spell1317279 || materials missing", 1, true), "its tooltip names them all")
+	cast(AIR)
+	expect(tipOf(12359):find("Spell17187 (cooldown) || 23 h left", 1, true) ~= nil and tipOf(7082):find("Spell17559 (cooldown) || 23 h left", 1, true) ~= nil,
+		"Air to Fire made: Arcanite waits 23 hours too")
+	expect(rec()[GOLD] == 0 and pageText():find("cooldown| Spell11479 | ready", 1, true) ~= nil and pageText():find("Spell17187 +2 | 23 h left", 1, true) ~= nil, "Iron to Gold does not")
+	said = #chat
+	clock = clock + 60
+	cool.recipe[AIR] = clock + 80005
+	look()
+	clock = clock + 5
+	look()
+	expect(#chat == said, "Arcanite's materials are in the bags, but nothing came to an end: no chat line")
+	expect(rec()[ARCANITE] == 0 and pageText():find("Spell17187 +1 | ready", 1, true) ~= nil and pageText():find("Spell17559 | 22 h 14 min left", 1, true) ~= nil,
+		"should the game not share it after all: the ones it names wait, the others are ready")
+	SlashCmdList.REAGENTFOREVER("debug")
+	local seen = false
+	for i = #chat - 12, #chat do seen = seen or plain(chat[i]):find("Spell17559 [17559]: recipe 80000 s, spell -, window true; 22 h 14 min left", 1, true) ~= nil end
+	expect(seen, "/rf debug says what the game says")
+	cool.recipe[AIR], cool.window = nil, nil
+	knownSpells[25146] = true -- Elemental Fire, ten minutes
+	fire("SPELLS_CHANGED"); runTimers()
+	rec()[ARCANITE] = GetServerTime() + 144000
+	cast(25146)
+	expect(rec()[25146] == GetServerTime() + 600 and rec()[ARCANITE] == GetServerTime() + 144000, "a short transmute does not shorten a longer wait")
+	bag = {}
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(pageText():find("Spell1317279 +1 | 10 min left", 1, true) ~= nil, "ten minutes to go on the page, with the one that has to wait for it")
+	UI.toggle(3)
+	search("spell25146")
+	local function onRecipes() return plain(page.list.rows[2] and page.list.rows[2].learn:GetText()) end
+	expect(onRecipes() == "Materials missing, cooldown: 10 min left", "and on the Recipes page: " .. onRecipes())
+	clock = clock + 601
+	runTimers()
+	expect(onRecipes() == "Materials missing, cooldown: ready", "which follows when it ends, without any event: " .. onRecipes())
+	search("")
+	UI.toggle(page5)
+	knownSpells[25146] = nil
+	fire("SPELLS_CHANGED"); runTimers()
+
+	-- your other characters
+	ReagentForeverDB.chars["Sim-Alt Tailor"] = { profs = { [197] = 300 }, faction = "Horde", class = "WARLOCK", cds = { [MOON] = GetServerTime() - 50 } }
+	ReagentForeverDB.chars["Sim-Alt Two"] = { profs = { [171] = 300 }, faction = "Alliance", cds = { [ARCANITE] = GetServerTime() + 7200, [AIR] = GetServerTime() + 7201, [12345] = 7 } }
+	ReagentForeverDB.chars["Sim-Old One"] = { profs = { [197] = 300 }, faction = "Horde" }
+	ReagentForeverDB.chars["Sim-Old Cook"] = { profs = { [185] = 300 }, faction = "Horde" }
+	expect(tipOf(FELCLOTH):find("Alt Tailor: Spell18560 (cooldown) || ready", 1, true) ~= nil, "Felcloth on the alchemist: the tailor's Mooncloth is ready")
+	expect(not tipOf(12359, true):find("Alt Two: Spell17187", 1, true), "no character of the other faction there")
+	UI.refresh()
+	expect(pageText():find("line| Alt Tailor: Spell18560 | ready\nline| Alt Two: Spell17187 +1 | 2 h left", 1, true) ~= nil, "the page has both, the ready one first")
+	expect(pageText():find("log in once with: Old One", 1, true) ~= nil and not pageText():find("Old Cook", 1, true), "and names who has to log in once, not the cook")
+	for _, name in ipairs({ "Alt Tailor", "Alt Two", "Old One", "Old Cook" }) do ReagentForeverDB.chars["Sim-" .. name] = nil end
+
+	-- the Salt Shaker: a thing that is used
+	local SALT, SHAKER, SHAKE = 8150, 15846, 19566
+	profs, bag = { { "Leatherworking", 240, 300, 165 } }, { { SHAKER, 1 }, { SALT, 2 } }
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(not tipOf(SALT):find("(cooldown)", 1, true), "Leatherworking 240: the Salt Shaker is not yours to use")
+	profs[1][2] = 250
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(tipOf(SALT):find("Spell19566 (cooldown) || ready", 1, true) ~= nil, "at 250 with one in the bags: ready, the game always tells an item's cooldown")
+	cool.item[SHAKER] = { clock, 255600 }
+	cast(SHAKE)
+	expect(tipOf(SALT):find("Spell19566 (cooldown) || 2 d 23 h left", 1, true) ~= nil and pageText():find("cooldown| Spell19566 | 2 d 23 h left | Materials for 2", 1, true) ~= nil, "used: 2 d 23 h left")
+	row = UI.frame.pages[page5].list.rows[2]
+	row._OnEnter(row); row._OnClick(row)
+	expect(UI.frame.detail:IsShown() and UI.frame.detail.list.rows[1].item == 15409, "a click on it: what the refined salt is good for")
+	UI.back()
+	bag = { { SALT, 2 } }
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(not tipOf(SALT):find("(cooldown)", 1, true) and rec()[SHAKE] ~= nil, "it is gone from the bags: not listed, its time is kept")
+	clock = clock + 300000
+	look()
+	expect(rec()[SHAKE] == nil, "until that is over")
+	cool.item[SHAKER] = nil
+
+	-- on the Recipes page, and never on a route
+	for _, spell in ipairs({ ARCANITE, LEGION, AIR, GOLD }) do knownSpells[spell] = nil end
+	profs, bag = { { "Tailoring", 230, 300, 197 } }, { { FELCLOTH, 2 } }
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	cast(MOON)
+	UI.toggle(3)
+	local found
+	for _, e in ipairs(UI.frame.pages[3].list.entries) do if e.kind == "recipe" and e.arg.spell == MOON then found = e end end
+	UI.frame.pages[3].list.scroll:SetVerticalScroll(found.y)
+	for _, r in ipairs(UI.frame.pages[3].list.rows) do if r.spell == MOON then found = plain(r.learn:GetText()) end end
+	expect(found == "Materials for 1, cooldown: 3 d 23 h left", "the Recipes page says it too: " .. tostring(found))
+	local shorter, timed, before = {}, 0, 0
+	for _, line in ipairs({ 197, 171, 165, 164, 202, 333, 185, 129 }) do
+		for rank = 1, 299, 13 do
+			profs = { { "P", rank, math.min(300, math.ceil((rank + 1) / 75) * 75), line } }
+			fire("SKILL_LINES_CHANGED"); runTimers()
+			local route = S.route(line)
+			for _, step in ipairs(route.steps) do if ns.Cooldowns[step.spell] then timed = timed + 1 end end
+			local all = S.timed
+			S.timed = {}
+			S.forgetRoutes()
+			local with = S.route(line)
+			S.timed = all
+			S.forgetRoutes()
+			if route.reached < with.reached then shorter[#shorter + 1] = line .. " at " .. rank end
+			for _, step in ipairs(with.steps) do if ns.Cooldowns[step.spell] then before = before + 1 end end
+		end
+	end
+	expect(timed == 0 and before > 0, "no route asks for a recipe with a cooldown (" .. before .. " of them would)")
+	expect(#shorter == 0, "and none gets less far without them (" .. table.concat(shorter, ", ") .. ")")
+
+	UI.toggle(4)
+	UI.toggle()
+	knownSpells[MOON], profs, bag = nil, kept, keptBag
+	ReagentForeverDB.chars["Sim-Mage Last"].cds = nil
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(#ReagentForeverDB.log == 0, "no errors logged (" .. tostring(ReagentForeverDB.log[1]) .. ")")
+end
+
+-- 8g. A cooldown that is over, on the screen: at the login what is ready, while you play what becomes ready.
+do
+	local kept, keptBag, MOON, FELCLOTH = profs, bag, 18560, 14256
+	local rec = function() return ReagentForeverDB.chars["Sim-Mage Last"].cds end
+	local function shown() -- what the pictures on the screen say
+		local out = {}
+		for _, f in ipairs(UI.toasts) do
+			if f:IsShown() then out[#out + 1] = ns.Parser.stripEscapes(f.name:GetText() .. ", " .. f.crafts:GetText()) end
+		end
+		return table.concat(out, "; ")
+	end
+	local function clear() while shown() ~= "" do for _, f in ipairs(UI.toasts) do if f:IsShown() then f._OnClick(f, "RightButton") end end end end
+	local function enter(login) fire("PLAYER_ENTERING_WORLD", login, not login); fire("LOADING_SCREEN_DISABLED"); runTimers() end
+	local function wait(seconds, f) for _ = 1, seconds * 10 do if f:IsShown() then f._OnUpdate(f, 0.1) end end end
+	local function again(spell, at) -- it waited, as after a new login nothing was shown yet
+		clock = clock + 100
+		rec()[spell] = GetServerTime() + 50
+		fire("BAG_UPDATE_DELAYED"); runTimers()
+		clear()
+		rec()[spell] = at
+	end
+	local LONG_AGO = GetServerTime() - math.floor(clock) -- it ended while you were away
+	ReagentForeverDB.chars["Sim-Mage Last"].cds = {}
+	knownSpells[MOON], profs, bag = true, { { "Tailoring", 260, 300, 197 } }, { { FELCLOTH, 5 } }
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	clear()
+
+	again(MOON, LONG_AGO)
+	enter(false)
+	expect(shown() == "", "a /reload or another zone: nothing on the screen")
+	again(MOON, LONG_AGO)
+	fire("PLAYER_ENTERING_WORLD", true, false)
+	expect(shown() == "", "entering the game, the loading screen still there: not yet")
+	fire("LOADING_SCREEN_DISABLED"); runTimers()
+	expect(shown() == "Spell18560, Materials for 2", "then Mooncloth is on the screen, with how many the materials are for")
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(shown() == "Spell18560, Materials for 2", "once")
+	local f = UI.toasts[1]
+	wait(9, f)
+	expect(f:IsShown(), "nine seconds later it is there")
+	f.IsMouseOver = function() return true end
+	wait(30, f)
+	expect(f:IsShown(), "and stays under the mouse")
+	f.IsMouseOver = nil
+	wait(5, f)
+	expect(not f:IsShown(), "then it goes by itself")
+	again(MOON, 0)
+	enter(true)
+	expect(shown() == "Spell18560, Materials for 2", "ready and told at an earlier login, the materials are there: shown again")
+	opened = nil
+	f._OnEnter(f); f._OnClick(f, "LeftButton")
+	expect(opened == MOON and shown() == "", "a click opens the recipe and closes it")
+	again(MOON, 0)
+	enter(true)
+	opened = nil
+	f._OnClick(f, "RightButton")
+	expect(opened == nil and shown() == "", "a right click only closes it")
+	again(MOON, GetServerTime() + 7200)
+	enter(true)
+	expect(shown() == "", "two hours to go, the materials are there: nothing")
+	again(MOON, 0)
+	bag = {}
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	enter(true)
+	expect(shown() == "", "ready and told, without materials: nothing")
+	again(MOON, LONG_AGO)
+	enter(true)
+	expect(shown() == "Spell18560, Materials missing", "it ended while you were away, without materials: shown")
+
+	-- what the game tells late: the professions, then a recipe
+	again(MOON, LONG_AGO)
+	local known = profs
+	profs = {}
+	fire("PLAYER_ENTERING_WORLD", true, false); runTimersUpTo(2)
+	expect(next(ns.State.profs) == nil and shown() == "", "a login at which the game does not tell the professions at first")
+	profs = known
+	fire("LOADING_SCREEN_DISABLED"); runTimersUpTo(5)
+	expect(shown() == "Spell18560, Materials missing", "they are asked for again when the loading screen is gone")
+	runTimers()
+	again(MOON, LONG_AGO)
+	knownSpells[MOON] = nil
+	fire("SPELLS_CHANGED"); runTimers()
+	rec()[MOON] = LONG_AGO
+	fire("PLAYER_ENTERING_WORLD", true, false); fire("LOADING_SCREEN_DISABLED"); runTimersUpTo(5)
+	expect(shown() == "", "a login at which the game does not tell the recipe at first")
+	knownSpells[MOON] = true
+	ns.Compat.forgetKnown()
+	runTimers()
+	expect(shown() == "Spell18560, Materials missing", "it is looked for once more")
+
+	again(MOON, nil)
+	fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-1", MOON); runTimers()
+	expect(shown() == "", "made: nothing")
+	clock = clock + 342001
+	inCombat = true
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(shown() == "", "over while you play, but in combat: held back")
+	inCombat = false
+	fire("PLAYER_REGEN_ENABLED")
+	expect(shown() == "Spell18560, Materials missing", "shown after it")
+	clear()
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(shown() == "", "once")
+	ReagentForeverDB.cooldownScreen = false
+	again(MOON, LONG_AGO)
+	enter(true)
+	expect(shown() == "", "turned off in the settings: nothing")
+	ReagentForeverDB.cooldownScreen = true
+
+	-- your other characters: what they make, not what they only know
+	ReagentForeverDB.chars["Sim-Alt Tailor"] = { profs = { [197] = 300 }, faction = "Alliance", class = "WARLOCK", cds = { [MOON] = LONG_AGO } }
+	ReagentForeverDB.chars["Sim-Alt Two"] = { profs = { [171] = 300 }, faction = "Horde", cds = { [17187] = GetServerTime() + 7200, [11479] = 0, [11480] = 1 } }
+	again(MOON, 0)
+	enter(false)
+	expect(shown() == "", "a /reload: nothing of them")
+	enter(true)
+	expect(shown() == "Spell18560, Alt Tailor; Spell11480, Alt Two", "at the login the ready ones of the others by name; not what still waits or was never made: " .. shown())
+	f = UI.toasts[1]
+	f._OnEnter(f); f._OnClick(f, "LeftButton")
+	expect(UI.isShown() and UI.frame.pages[UI.COOLDOWNS]:IsShown() and not UI.frame.detail:IsShown(), "a click on one opens the Cooldowns page")
+	UI.toasts[2]._OnClick(UI.toasts[2], "LeftButton")
+	expect(UI.isShown() and UI.frame.pages[UI.COOLDOWNS]:IsShown(), "which stays open on the next click")
+	UI.toggle(4)
+	UI.toggle()
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(shown() == "", "once")
+	for _, name in ipairs({ "Alt Tailor", "Alt Two" }) do ReagentForeverDB.chars["Sim-" .. name] = nil end
+
+	-- more than three
+	local ARCANITE, GOLD, SILVER, SHAKER, SHAKE = 17187, 11479, 11480, 15846, 19566
+	for _, spell in ipairs({ ARCANITE, GOLD, SILVER }) do knownSpells[spell] = true end
+	profs, bag = { { "Alchemy", 300, 300, 171 }, { "Leatherworking", 300, 300, 165 } }, { { SHAKER, 1 } }
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	clock = clock + 100
+	for _, spell in ipairs({ ARCANITE, GOLD, SILVER, SHAKE }) do rec()[spell] = LONG_AGO end
+	enter(true)
+	local _, three = shown():gsub(";", "")
+	expect(three == 2 and not shown():find("Spell19566", 1, true), "four are ready: three on the screen: " .. shown())
+	UI.toasts[2]._OnClick(UI.toasts[2], "RightButton")
+	expect(shown():find("Spell19566, Materials missing", 1, true) ~= nil, "one closed: the fourth comes")
+	f = UI.toasts[2]
+	f._OnEnter(f); f._OnClick(f, "LeftButton")
+	expect(UI.isShown() and UI.frame.detail:IsShown() and UI.frame.detail.list.rows[1].item == 15409, "a click on the Salt Shaker: what its salt is good for")
+	UI.back()
+	UI.toggle(4)
+	UI.toggle()
+	clear()
+	for _, spell in ipairs({ MOON, ARCANITE, GOLD, SILVER }) do knownSpells[spell] = nil end
+	profs, bag = kept, keptBag
+	ReagentForeverDB.chars["Sim-Mage Last"].cds = nil
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(#ReagentForeverDB.log == 0, "no errors logged (" .. tostring(ReagentForeverDB.log[1]) .. ")")
+end
+
+-- 8h. For levelling: prices, what a recipe costs and brings, the cheapest route, the shopping list.
+do
+	local LINEN, BOLT, THREAD, BOLT_SPELL = 2589, 2996, 2320, 2963
+	local kept, keptBag, keptKnown = profs, bag, {}
+	local detail
+	local function plain(s) return ns.Parser.stripEscapes(tostring(s)) end
+	local function entries(list, kind)
+		local out = {}
+		for _, e in ipairs(list.entries) do if e.kind == kind then out[#out + 1] = e.arg end end
+		return out
+	end
+	local function fact(name) -- of the page that is open, or of the route
+		for _, f in ipairs(entries(detail:IsShown() and detail.list or UI.frame.pages[2].list, "fact")) do
+			if f[1]:find(name, 1, true) then return plain(f[2]), f[2] end
+		end
+	end
+	local function rowOf(list, spell)
+		for _, e in ipairs(list.entries) do
+			if e.kind == "recipe" and e.arg.spell == spell then
+				list.scroll:SetVerticalScroll(e.y)
+				for _, r in ipairs(list.rows) do if r.spell == spell then return r end end
+			end
+		end
+	end
+	for spell in pairs(knownSpells) do keptKnown[spell] = true end
+	for spell in pairs(keptKnown) do knownSpells[spell] = nil end
+	for spell, r in pairs(ns.Recipes) do if r[F.SKILL] == 197 and r[F.LEARN] <= 75 and r[F.TRAINER] > 0 then knownSpells[spell] = true end end
+	knownSpells[BOLT_SPELL] = true
+	profs, bag = { { "Tailoring", 75, 150, 197 } }, {}
+	ReagentForeverDB.routeBy, ReagentForeverDB.trainer = nil, true
+	fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+
+	-- prices without any other addon
+	local function price(item) local p, how = S.price(item); return string.format("%g %s", p or -1, tostring(how)) end
+	local linen = ns.MarketPrices[LINEN]
+	expect(price(LINEN) == linen .. " estimate", "no auction addon: what it usually costs on WoW Forever (" .. price(LINEN) .. ")")
+	expect(price(THREAD) == "10 vendor", "what vendors sell has their price")
+	expect(price(BOLT) == 2 * linen .. " craft" and select(3, S.price(BOLT)) == BOLT_SPELL and 2 * linen < ns.MarketPrices[BOLT],
+		"a bolt is cheaper to make: two linen (" .. price(BOLT) .. ")")
+	knownSpells[BOLT_SPELL] = nil
+	fire("SPELLS_CHANGED"); runTimers()
+	expect(price(BOLT) == ns.MarketPrices[BOLT] .. " estimate", "not when you do not know how")
+	knownSpells[BOLT_SPELL] = true
+	fire("SPELLS_CHANGED"); runTimers()
+	local dark, unknown
+	for spell, r in pairs(ns.Recipes) do
+		if r[F.SKILL] == 197 and not dark then
+			local cost, item = S.cost(spell)
+			if not cost then dark, unknown = spell, item end
+		end
+	end
+	expect(dark and S.price(unknown) == nil, "a material without a price has none, never zero")
+	local said
+	for _, f in ipairs(ns.Describe.facts(dark)) do if f[1]:find("Craft cost", 1, true) then said = plain(f[2]) end end
+	expect(said == "not known, no price for: Item" .. unknown, "and the recipe's cost says so: " .. tostring(said))
+
+	-- the player's own auction house
+	local scan, lists, broken = { [LINEN] = 20 }, {}, false
+	Auctionator = { API = { v1 = {
+		GetAuctionPriceByItemID = function(who, item) assert(who == "Reagent Forever"); if broken then error("not ready") end; return scan[item] end,
+		RegisterForDBUpdate = function(_, fn) lists.told = fn end,
+	} } }
+	fire("AUCTION_HOUSE_CLOSED"); runTimers()
+	expect(price(LINEN) == "20 auction" and price(BOLT) == "40 craft", "Auctionator's scan goes first, after the auction house was open")
+	expect(price(8343):find("vendor", 1, true) ~= nil, "what it has not seen is as before")
+	scan[THREAD] = 9
+	S.forgetPrices()
+	expect(price(THREAD) == "10 vendor", "a copper less is not worth leaving the vendor for")
+	scan[THREAD] = SECRET
+	S.forgetPrices()
+	expect(price(THREAD) == "10 vendor", "a price the game hides is no price")
+	scan[LINEN] = 500
+	S.forgetPrices()
+	expect(price(BOLT) == ns.MarketPrices[BOLT] .. " estimate" and S.maker(BOLT) == nil, "with dear linen the bolt is bought")
+	broken = true
+	S.forgetPrices()
+	expect(price(LINEN) == linen .. " estimate", "Auctionator has an error: as without it")
+	broken = false
+	scan = { [LINEN] = 20 }
+	expect(ns.Compat.onPrices(function() lists.fresh = true end) and lists.told, "it can say when it has new prices")
+	lists.told()
+	expect(lists.fresh, "and is heard")
+	S.forgetPrices()
+
+	-- a button in the headings of a list: the row it is in, and the button; press() clicks it
+	local function knob(list, label, nth)
+		for _, e in ipairs(list.entries) do
+			for i, a in ipairs(e.kind == "action" and e.arg[2] or {}) do
+				if (a[1] == label or a[1]:find(label, 1, true)) then
+					nth = (nth or 1) - 1
+					if nth == 0 then
+						list.scroll:SetVerticalScroll(e.y)
+						for _, row in ipairs(list.rows) do if row.kind == "action" and row.buttons[i] and row.buttons[i].action == a then return row, row.buttons[i] end end
+					end
+				end
+			end
+		end
+	end
+	local function press(list, label, nth)
+		local _, b = knob(list, label, nth)
+		b._OnClick(b)
+	end
+
+	local function openSteps(list) -- a click on each step that is closed
+		for i = 1, 60 do
+			local e = list.entries[i]
+			while e and not (e.kind == "step" and e.arg.step and not (list.entries[i + 1] and list.entries[i + 1].kind == "opened")) do i = i + 1; e = list.entries[i] end
+			if not e then break end
+			list.scroll:SetVerticalScroll(e.y)
+			for _, r in ipairs(list.rows) do if r.kind == "step" and r.key == e.arg.line .. ":" .. e.arg.step.from then r._OnEnter(r); r._OnClick(r, "LeftButton") break end end
+		end
+		list.toTop()
+	end
+
+	-- the route to the next cap
+	ReagentForeverDB.routeBy = "cost"
+	UI.toggle(2)
+	detail = UI.frame.detail
+	local page = UI.frame.pages[2]
+	page.ranks[2]._OnClick(page.ranks[2])
+	expect(plain(page.ranks[2].label:GetText()) == "Journeyman 75-150", "a button for each rank: " .. page.ranks[2].label:GetText())
+	local cheap = S.route(197)
+	expect(cheap.reached == 150 and cheap.cost > 0 and cheap.unknown == 0, "a route from 75 to 150, its materials for " .. plain(ns.Describe.money(cheap.cost)))
+	local sums = entries(page.list, "hint")[1]
+	expect(plain(entries(page.list, "action")[1][1]) == "75 > 150  " .. plain(ns.Describe.money(cheap.cost)) and plain(sums[1]):find("Still to get ~.+back if you sell ~"), "the page has the sums: " .. plain(sums[1]))
+	local first = rowOf(page.list, cheap.steps[1].spell)
+	expect(plain(first.skill:GetText()):find("^x%d+  ~%d") ~= nil, "and every step what it costs: " .. plain(first.skill:GetText()))
+	expect(plain(sums.about):find("your Auctionator scan", 1, true) ~= nil, "a note says where the prices are from")
+	;(function() -- one thing to do now, the others in a line each, the next rank the last of them
+		local steps = entries(page.list, "step")
+		expect(#entries(page.list, "recipe") == 1 and #entries(page.list, "opened") == 0 and #steps == #cheap.steps, "only the step to do now is large, " .. #steps .. " lines after it")
+		local act, what = knob(page.list, cheap.steps[1].learn and "Show on the map" or "Open recipe")
+		expect(plain(act.text:GetText()):find("^Missing: %d+ Item") ~= nil, "it says what is missing: " .. plain(act.text:GetText()))
+		opened, pin = nil, nil
+		what._OnClick(what)
+		expect(cheap.steps[1].learn and pin or opened == cheap.steps[1].spell, "and its button does the next thing about it")
+		WorldMapFrame:Hide(); runTimers()
+		if not UI.isShown() then UI.toggle(2) end
+		local function last()
+			local e = page.list.entries
+			for i = #e, 1, -1 do
+				if e[i].kind == "step" then
+					page.list.scroll:SetVerticalScroll(e[i].y)
+					for _, r in ipairs(page.list.rows) do if r.kind == "step" and r.rank then return r end end
+				end
+			end
+		end
+		local row = last()
+		expect(row and row.rank == 3 and plain(row.name:GetText()):find("^Expert rank: %a") ~= nil and row.range:GetText() == "125+", "the next rank with its trainer and skill: " .. plain(row.name:GetText()))
+		row._OnEnter(row)
+		pin = nil
+		row._OnClick(row, "LeftButton")
+		expect(pin and pin.map == row.place.map, "a click marks the trainer on the map")
+		WorldMapFrame:Hide(); runTimers()
+		if not UI.isShown() then UI.toggle(2) end
+		row = last()
+		row._OnClick(row, "RightButton")
+		expect(#entries(page.list, "recipe") == 0 and plain(entries(page.list, "section")[1]) == "Learn the Expert rank", "a right click goes to that rank's page")
+		page.ranks[2]._OnClick(page.ranks[2])
+	end)()
+	page.by.units._OnClick(page.by.units)
+	local few = S.route(197)
+	local function units(route)
+		local n = 0
+		for _, s in ipairs(route.steps) do for _, re in ipairs(s.reagents) do n = n + re.need end end
+		return n
+	end
+	expect(ReagentForeverDB.routeBy == "units" and few ~= cheap and units(few) < units(cheap) and few.cost - few.back > cheap.cost - cheap.back,
+		"the other button: fewer materials (" .. units(few) .. " for " .. units(cheap) .. "), for more money")
+	page.by.cost._OnClick(page.by.cost)
+	expect(S.route(197).cost == cheap.cost, "and back")
+	local other, made -- one the route does not take, though it could from the start
+	for spell, r in pairs(ns.Recipes) do
+		if knownSpells[spell] and r[F.MADE] > 0 and V.chance(r, 75) == 1 and spell ~= cheap.steps[1].spell and (not other or spell < other) then other, made = spell, r[F.MADE] end
+	end
+	local sells = ns.SellPrices[made]
+	ns.SellPrices[made] = 100000
+	S.forgetPrices()
+	expect(S.route(197) ~= cheap and S.route(197).steps[1].spell == other, "one whose product a vendor pays for well goes first")
+	ns.SellPrices[made] = sells
+	S.forgetPrices(); UI.refresh()
+	expect(S.route(197).steps[1].spell == cheap.steps[1].spell, "with its own price it does not")
+
+	-- the shopping list
+	press(page.list, "Shopping list")
+	expect(detail:IsShown() and detail.title:GetText():find("Shopping list: Tailoring 75 > 150", 1, true) ~= nil, "the button opens the shopping list: " .. detail.title:GetText())
+	local shop = S.shopping(197)
+	local total, vendors, cloth = 0, 0, nil
+	for _, row in ipairs(entries(detail.list, "material")) do
+		if row.spell == nil then
+			total = total + (row.cost or 0)
+			if row.how == "vendor" then vendors = vendors + 1 end
+			if row.item == LINEN then cloth = row end
+		end
+	end
+	expect(math.abs(total - shop.cost) < 1 and vendors > 0 and vendors < #shop.buy and plain(entries(detail.list, "action")[1][1]) == "All of it " .. plain(ns.Describe.money(shop.cost)),
+		"what to buy from vendors and what elsewhere, with the sum: " .. plain(ns.Describe.money(shop.cost)))
+	local LIST = "Make an Auctionator list"
+	expect(not knob(detail.list, LIST), "no button for Auctionator while it has no lists")
+	local learn = 0
+	for _, s in ipairs(cheap.steps) do if s.learn then learn = learn + 1 end end
+	expect(learn > 0 and #entries(detail.list, "recipe") == learn, "and the recipes to learn (" .. learn .. ")")
+	local wanted = shop.buy[1]
+	local before = wanted.count
+	bag = { { wanted.item, 3 } }
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	for _, row in ipairs(S.shopping(197).buy) do if row.item == wanted.item then wanted = row end end
+	expect(wanted.count == before - 3, "three of them in the bags: three less to get")
+	local needs = S.routeNeeds(wanted.item)
+	expect(needs[1] and needs[1].need == before, "the tooltip still counts all that the route takes")
+
+	Auctionator.API.v1.ConvertToSearchString = function(_, term) assert(term.isExact); return term.searchString .. "*" .. term.quantity end
+	Auctionator.API.v1.CreateShoppingList = function(_, name, terms) lists[#lists + 1] = { name, terms } end
+	UI.refresh()
+	expect(knob(detail.list, LIST), "with it there is one")
+	press(detail.list, LIST)
+	expect(#lists == 1 and lists[1][1] == "Reagent Forever: Tailoring 75-150" and #lists[1][2] == #S.shopping(197).buy - vendors, "which makes the list there")
+	local thread = false
+	for _, term in ipairs(lists[1][2]) do for item in pairs(ns.VendorPrices) do thread = thread or term:find("^Item" .. item .. "%*") ~= nil end end
+	expect(not thread and table.concat(lists[1][2], " "):find("Item" .. wanted.item .. "*" .. wanted.count, 1, true) ~= nil, "with the counts, without what vendors sell")
+	expect(chat[#chat]:find("The shopping list is in Auctionator: Reagent Forever: Tailoring 75-150", 1, true) ~= nil, "and says so")
+	Auctionator.API.v1.CreateShoppingList = function() error("no") end
+	press(detail.list, LIST)
+	expect(chat[#chat]:find("did not take the list", 1, true) ~= nil, "also when it fails")
+	local bought = detail.list.rows
+	detail.list.scroll:SetVerticalScroll(60)
+	bought = detail.list.rows
+	for _, r in ipairs(bought) do if r.kind == "material" then r._OnClick(r, "LeftButton") break end end
+	expect(#entries(detail.list, "heading") > 0 and detail.title:GetText():find("What it is good for", 1, true) ~= nil, "a click on a material: what it is good for")
+	UI.back()
+	UI.back()
+
+	-- a recipe's own page: a right click, on a known one too
+	scan[THREAD] = nil
+	bag = {}
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	UI.toggle(3)
+	page = UI.frame.pages[3]
+	local SHIRT
+	for spell, r in pairs(ns.Recipes) do
+		if knownSpells[spell] and r[F.MADE] > 0 and r[F.GREY] > 75 and r[F.YELLOW] < 75 and spell ~= BOLT_SPELL and S.cost(spell) and (not SHIRT or spell < SHIRT) then SHIRT = spell end
+	end
+	local r, row = ns.Recipes[SHIRT], rowOf(page.list, SHIRT)
+	local chance = V.chance(r, 75)
+	expect(plain(row.under:GetText()) == "per point " .. plain(ns.Describe.money((S.cost(SHIRT) - (S.brings(SHIRT) or 0)) / chance)), "the list has what a point costs: " .. plain(row.under:GetText()))
+	opened = nil
+	row._OnClick(row, "LeftButton")
+	expect(opened == SHIRT and not detail:IsShown(), "a left click on a known recipe opens the profession window, as before")
+	row._OnClick(row, "RightButton")
+	expect(detail:IsShown() and detail.list.rows[1].spell == SHIRT, "a right click its page")
+	expect(fact("Skill needed") == "Tailoring " .. r[F.LEARN] and fact("Craft cost") == plain(ns.Describe.money(S.cost(SHIRT)))
+		and fact("Skill-up chance") == "~" .. math.floor(chance * 100 + 0.5) .. "%", "with the skill it needs, its cost and the chance: " .. fact("Craft cost") .. ", " .. fact("Skill-up chance"))
+	expect(#entries(detail.list, "bar") == 1 and entries(detail.list, "heading")[1] == "Source" and #entries(detail.list, "material") == #r[F.REAGENTS] / 2,
+		"its colours, its source and its materials")
+	local made = r[F.MADE]
+	local keptSell, keptMarket = ns.SellPrices[made], ns.MarketPrices[made]
+	ns.SellPrices[made], ns.MarketPrices[made], scan[made] = 5, nil, nil
+	UI.refresh()
+	local text, raw = fact("Best profit")
+	expect(text:find("^%-%d.*vendor$") ~= nil and raw:find("^|cffff6060") ~= nil, "a loss at the vendor: " .. text)
+	scan[made] = 20000
+	S.forgetPrices(); UI.refresh()
+	text, raw = fact("Best profit")
+	expect(text == "+" .. plain(ns.Describe.money(19000 - S.cost(SHIRT))):sub(2) .. "  auction house" and raw:find("^|cff40ff40") ~= nil, "a profit at the auction house, after its cut: " .. text)
+	C_TradeSkillUI.GetRecipeSchematic = function(spell) return { quantityMin = spell == SHIRT and 2 or 1, quantityMax = spell == SHIRT and 4 or 1 } end
+	S.forgetPrices(); UI.refresh()
+	expect(S.sale(SHIRT) == 3 * 19000, "three from one craft bring three times as much")
+	C_TradeSkillUI.GetRecipeSchematic = nil
+	ns.SellPrices[made], ns.MarketPrices[made] = keptSell, keptMarket
+	UI.back()
+
+	-- its tooltip has the same, and says what the clicks do
+	local tipLines, old = {}, GameTooltip
+	GameTooltip = setmetatable({ AddLine = function(_, s) tipLines[#tipLines + 1] = s end, AddDoubleLine = function(_, a, b) tipLines[#tipLines + 1] = a .. " || " .. b end },
+		{ __index = function() return function() end end })
+	row = rowOf(page.list, SHIRT)
+	row._OnEnter(row)
+	GameTooltip = old
+	local whole = plain(table.concat(tipLines, "\n"))
+	expect(whole:find("Craft cost (est.) || ~", 1, true) ~= nil and whole:find("Right click: its cost, source and materials", 1, true) ~= nil, "its tooltip has the same")
+
+	-- the ones that give points, the cheapest point first
+	page.chips.points._OnClick(page.chips.points)
+	local last, sorted, some = {}, true, 0
+	for _, e in ipairs(entries(page.list, "recipe")) do
+		local group = e.known and "known" or e.state
+		if e.chance > 0 and e.perPoint then
+			some = some + 1
+			if (last[group] or 0) > e.perPoint + 1e-6 then sorted = false end
+			last[group] = e.perPoint
+		end
+	end
+	expect(sorted and some > 3, "the ones that give points: the cheapest point first (" .. some .. ")")
+	page.clear._OnClick(page.clear)
+	UI.toggle(4)
+	UI.toggle()
+
+	-- 8i. Clicks on materials at the auction house and links; the guide to 300; what each profession costs.
+	local house, tab, linked, searched, active = false, false, {}, {}, false
+	AuctionHouseFrame = { IsShown = function() return house end }
+	AuctionatorShoppingFrame = { IsVisible = function() return tab end }
+	ChatFrameUtil = { InsertLink = function(link) linked[#linked + 1] = link; return active end }
+	IsModifiedClick = function(what) return what == "CHATLINK" and shift end
+	local function lookup() return table.concat(linked, " ") end
+	ReagentForeverDB.routeBy = "cost"
+	S.forgetRoutes()
+	UI.toggle(2)
+	page = UI.frame.pages[2]
+	local function aCell()
+		page.list.toTop()
+		for _, e in ipairs(page.list.entries) do
+			if e.kind == "recipe" then
+				page.list.scroll:SetVerticalScroll(e.y)
+				for _, row in ipairs(page.list.rows) do if row.kind == "recipe" then return row.cells[1], row end end
+			end
+		end
+	end
+	local cell = aCell()
+	cell._OnClick(cell, "LeftButton")
+	expect(detail:IsShown() and #linked == 0 and detail.title:GetText():find("Item" .. cell.item, 1, true) ~= nil, "a click on a recipe's material opens its page")
+	UI.back()
+	shift, active = true, true
+	cell = aCell()
+	cell._OnClick(cell, "LeftButton")
+	expect(#linked == 1 and linked[1]:find("Hitem:" .. cell.item .. "|h", 1, true) ~= nil and not detail:IsShown(), "Shift + click links it where a line is being written")
+	active = false
+	cell._OnClick(cell, "LeftButton")
+	expect(chat[#chat]:find("Start a line in chat or open the auction house first", 1, true) ~= nil, "nothing took the link: it says what to do")
+	shift, house, tab = false, true, true
+	fire("AUCTION_HOUSE_SHOW"); runTimers()
+	cell = aCell()
+	local n, saidBefore = #linked, #chat
+	cell._OnClick(cell, "LeftButton")
+	expect(#linked == n + 1 and #chat == saidBefore and not detail:IsShown(), "with the auction house open a plain click puts it into Auctionator's search: " .. ns.Parser.stripEscapes(linked[#linked]))
+	cell._OnClick(cell, "RightButton")
+	expect(#linked == n + 1 and detail:IsShown(), "and the right button opens its page")
+	detail.list.toTop()
+	local own = detail.list.rows[1]
+	own._OnClick(own, "LeftButton")
+	expect(#linked == n + 1, "a material's own page: nothing to search for")
+	UI.back()
+	tab = false
+	cell = aCell()
+	cell._OnClick(cell, "LeftButton")
+	expect(chat[#chat]:find("Buy tab first", 1, true) ~= nil, "on another tab, without Auctionator's search: the Buy tab first")
+	expect(not knob(page.list, "Shop now"), "and no button to shop")
+	Auctionator.API.v1.MultiSearchAdvanced = function(who, terms) assert(who == "Reagent Forever" and house, "closed"); searched[#searched + 1] = terms end
+	UI.refresh()
+	cell = aCell()
+	cell._OnClick(cell, "LeftButton")
+	expect(#searched == 1 and #searched[1] == 1 and searched[1][1].searchString == "Item" .. cell.item and searched[1][1].isExact, "with it Auctionator goes to its Shopping tab by itself")
+	shift, house = true, false
+	cell._OnClick(cell, "LeftButton")
+	expect(#searched == 1 and chat[#chat]:find("open the auction house first", 1, true) ~= nil, "but only while the auction house is open")
+	shift, house = false, true
+	C_Item.GetItemInfo, own = function() end, C_Item.GetItemInfo
+	cell._OnClick(cell, "LeftButton")
+	expect(#searched == 1 and chat[#chat]:find("not loaded this item yet", 1, true) ~= nil, "an item the game has not loaded: try again")
+	C_Item.GetItemInfo = own
+
+	;(function() -- the plan of a recipe you miss: on its page, to link and to search for
+		local SPIKE, PLAN = 7221, ns.Recipes[7221][F.ITEMS][1]
+		while detail:IsShown() do UI.back() end
+		local before = searched
+		searched = {}
+		UI.open({ spell = SPIKE })
+		local function planRow()
+			for _, e in ipairs(detail.list.entries) do
+				if e.kind == "material" and e.arg.sold ~= nil then
+					detail.list.scroll:SetVerticalScroll(e.y)
+					for _, r in ipairs(detail.list.rows) do if r.kind == "material" and r.plan then return r end end
+				end
+			end
+		end
+		local r = planRow()
+		expect(r and r.item == PLAN, "Iron Shield Spike's page has its plan: " .. plain(r.name:GetText()) .. " | " .. plain(r.verdict:GetText()))
+		r._OnEnter(r)
+		r._OnClick(r, "LeftButton")
+		expect(#searched == 1 and searched[1][1].searchString == "Item" .. PLAN, "a click searches the open auction house for it")
+		local popup, show = nil, StaticPopup_Show
+		StaticPopup_Show = function(which, words, _, data) popup = { text = plain(words), data = data, d = StaticPopupDialogs[which] } end
+		detail.list.toTop()
+		local top = detail.list.rows[1]
+		top._OnClick(top, "LeftButton")
+		expect(popup and popup.d.button1 == "Search the auctions" and popup.d.button3 == "Show on the map" and popup.text:find("Item" .. PLAN, 1, true), "the question offers the search first: " .. popup.text:gsub("\n", " / "))
+		popup.d.OnAccept(nil, popup.data)
+		expect(#searched == 2 and searched[2][1].searchString == "Item" .. PLAN, "and searches, without the map")
+		house = false
+		top._OnClick(top, "LeftButton")
+		expect(popup.d.button1 == "Show on the map" and popup.d.button3 == nil, "away from the auction house: the map only")
+		StaticPopup_Show = show
+		shift, active = true, true
+		local n = #linked
+		top._OnClick(top, "LeftButton")
+		r = planRow()
+		r._OnClick(r, "LeftButton")
+		expect(#linked == n + 2 and linked[n + 1]:find("Hitem:" .. PLAN .. "|h", 1, true) and linked[n + 2] == linked[n + 1], "Shift + click links the plan, on the recipe and on the plan")
+		shift, active = false, false
+		local info = C_Item.GetItemInfo
+		C_Item.GetItemInfo = function(id) return "Item" .. id, "l", 1, 1, 1, "", "", 1, "", 1, 1, 1, 1, 1 end
+		UI.refresh()
+		r = planRow()
+		expect(plain(r.verdict:GetText()):find("Cannot be sold", 1, true) == 1 and not r.wanted, "a plan bound when picked up is not searched for")
+		C_Item.GetItemInfo, house, searched = info, true, before
+		UI.back()
+		UI.refresh()
+	end)()
+
+	-- the guide
+	local guide = S.guide(197)
+	expect(guide.from == 75 and guide.reached == 300 and #guide.stages == 3 and guide.stages[1].to == 150 and guide.stages[3].to == 300, "a guide from 75 to 300 in three stretches")
+	local at, sum, gaps = 75, 0, 0
+	for _, stage in ipairs(guide.stages) do
+		sum = sum + stage.cost
+		for _, step in ipairs(stage.steps) do
+			if step.from ~= at or step.to > stage.to or ns.Recipes[step.spell][F.LEARN] > step.from or ns.Recipes[step.spell][F.GREY] < step.to then gaps = gaps + 1 end
+			at = step.to
+		end
+	end
+	expect(gaps == 0 and at == 300 and math.abs(sum - guide.cost) < 1, "without a gap, and its stretches add up to " .. plain(ns.Describe.money(guide.cost)))
+	expect(S.route(197).target == 150 and S.route(197).steps == guide.stages[1].steps, "the first of them is the route")
+	local headings = {}
+	UI.open({ guide = 197 })
+	for _, e in ipairs(entries(detail.list, "action")) do headings[#headings + 1] = plain(e[1]):match("^%d+ > %d+") end
+	expect(table.concat(headings, ", ") == "75 > 300, 75 > 150, 150 > 225, 225 > 300", "its page has them all: " .. table.concat(headings, ", "))
+	local parts = {}
+	for _, t in ipairs(entries(detail.list, "section")) do local rank = plain(t):match("Learn the (%a+) rank"); parts[#parts + 1] = rank end
+	expect(table.concat(parts, " ") == "Expert Artisan", "and says where the next rank is learned: " .. table.concat(parts, " "))
+	press(detail.list, "Shop now")
+	local all = {}
+	for _, row in ipairs(S.shopping(197, "all").buy) do if row.how ~= "vendor" then all["Item" .. row.item] = row.count end end
+	local right = #searched == 2
+	for _, term in ipairs(searched[2] or {}) do right, all[term.searchString] = right and all[term.searchString] == term.quantity, nil end
+	expect(right and next(all) == nil, "Shop now searches for all that is missing at once, with how many, and for nothing vendors sell (" .. #(searched[2] or {}) .. ")")
+	UI.back()
+	page.ranks[3]._OnClick(page.ranks[3])
+	press(page.list, "Shopping list")
+	expect(detail.title:GetText() == "Shopping list: Tailoring 150 > 225", "each stretch has its own list: " .. detail.title:GetText())
+	press(detail.list, "Make an Auctionator list")
+	Auctionator.API.v1.CreateShoppingList = function(_, name, terms) lists[#lists + 1] = { name, terms } end
+	press(detail.list, "Make an Auctionator list")
+	expect(lists[#lists][1] == "Reagent Forever: Tailoring 150-225", "with a name of its own in Auctionator: " .. lists[#lists][1])
+	press(detail.list, "Shop now")
+	expect(#searched == 3 and #searched[3] == #lists[#lists][2], "and a search of its own")
+	-- what you hold is used up once
+	local first = S.shopping(197, 150).buy[1]
+	local later, whole = 0, 0
+	bag = { { first.item, first.count + 1 } }
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	for _, stage in ipairs(guide.stages) do for _, b in ipairs(S.shopping(197, stage.to).buy) do if b.item == first.item then later = later + b.count end end end
+	for _, b in ipairs(S.shopping(197, "all").buy) do if b.item == first.item then whole = b.count end end
+	expect(later == whole, "what you hold counts for one stretch, not for each of them (" .. later .. " left to get)")
+	bag = {}
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	house = false
+	fire("AUCTION_HOUSE_CLOSED"); runTimers()
+	UI.refresh()
+	local _, shopNow = knob(detail.list, "Shop now")
+	expect(shopNow and shopNow.action[4] == false, "the button waits for the auction house")
+	UI.back()
+	page.ranks[2]._OnClick(page.ranks[2])
+
+	-- the professions side by side
+	page.compare._OnClick(page.compare)
+	expect(#entries(detail.list, "profession") < 8, "one profession a frame")
+	for _ = 1, 10 do runTimers() end
+	local rows, sorted2, last2 = entries(detail.list, "profession"), true, nil
+	for _, d in ipairs(rows) do
+		local g = d.guide
+		local cost = g.cost + g.learning - g.back - g.sold
+		if last2 and g.reached == g.target and cost < last2 then sorted2 = false end
+		last2 = g.reached == g.target and cost or last2
+	end
+	expect(#rows == 8 and sorted2, "all eight that can be levelled by crafting, the cheapest first")
+	local strange
+	detail.list.toTop()
+	for _, row in ipairs(detail.list.rows) do if row.kind == "profession" and row.line ~= 197 and not strange then strange = row end end
+	expect(strange.guide.from == 1 and strange.guide.prof == nil and strange.guide.stages[4].to == 300, "one you do not have starts at 1")
+	strange._OnClick(strange, "LeftButton")
+	expect(detail.title:GetText():find("^Guide: .+ 1 > 300$") ~= nil and #entries(detail.list, "step") > 5, "a click opens its guide: " .. detail.title:GetText())
+	expect(S.guide(164).steps[1].how == nil and ns.Recipes[S.guide(164).steps[1].spell][F.TRAINER] == 2, "Blacksmithing begins with what comes with the profession")
+	press(detail.list, "Shopping list")
+	expect(detail.title:GetText():find("^Shopping list: .+ 1 > 300$") ~= nil and #entries(detail.list, "material") > 3, "and has its shopping lists")
+	UI.back(); UI.back(); UI.back()
+
+	-- recipes that come with the profession
+	local WHEEL, HORDE, ALLIANCE, VEST = 1230171, 1229504, 1263425, 12260
+	expect(S.sourceText(WHEEL) == "Learned together with the profession (camp item)" and not S.sourceKinds(WHEEL).other, "the first camp item: " .. S.sourceText(WHEEL))
+	expect(S.sources(WHEEL)[2].kind == "quest" and S.sources(WHEEL)[2].text:find("Camping 101", 1, true) ~= nil, "and the quest that teaches it too")
+	expect(S.sourceText(VEST) == "Learned together with the profession", "what every smith starts with")
+	expect(S.sourceKinds(HORDE).trainer and not S.sourceKinds(ALLIANCE).trainer and not S.sources(ALLIANCE)[1].ok, "the other side's banner is not yours")
+	expect(S.learnable(WHEEL) == nil and not S.starts(WHEEL) and S.starts(VEST), "no route counts on a camp item")
+	-- 8i2. A click opens the recipe in the profession window, whatever the window shows; for a missing one, the way to it
+	;(function()
+		local api = C_TradeSkillUI
+		local known = S.route(197).steps[1].spell
+		if S.route(197).steps[1].learn then known = SHIRT end
+		local crafting, book, calls, went = false, false, {}, {}
+		ProfessionsFrame = { CraftingPage = { IsVisible = function() return crafting end }, BookPage = { IsVisible = function() return book end } }
+		api.SetRecipeItemNameFilter = function(v) calls[#calls + 1] = "name=" .. v end
+		api.SetOnlyShowSkillUpRecipes = function(v) calls[#calls + 1] = "skillups=" .. tostring(v) end
+		opened, crafting = nil, true
+		UI.openRecipe(known)
+		expect(opened == known and table.concat(calls, " ") == "name= skillups=false", "a search or a filter in the profession window does not hide the recipe")
+		local line
+		api.OpenTradeSkill = function(l) line, crafting, book = l, true, false; return true end
+		opened, crafting, book = nil, false, true
+		UI.openRecipe(known)
+		expect(opened == nil and line == 197, "on the window's overview page: the profession first")
+		runTimers()
+		expect(opened == known, "then the recipe")
+
+		ForeverRecipes = { navigation = { Go = function(_, t) went[#went + 1] = t end } }
+		opened = nil
+		UI.openRecipe(known)
+		expect(#went == 1 and went[1].id == known and opened == nil, "with ForeverRecipes its own list goes there while the window is open")
+		ForeverRecipes.navigation.pending = {}
+		UI.openRecipe(known)
+		expect(#went == 1 and opened == known, "while it is busy: the game's own way")
+
+		-- a missing one: the way to who has it, on the map
+		local oldMap, oldSpot, oldWorld, side = playerMap, C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos, ns.Compat.side()
+		local ROUGH = 2668 -- Rough Bronze Leggings: many trainers
+		CreateVector2D = function(x, y) return { x = x, y = y } end
+		local function stand(map, x, y)
+			playerMap = map
+			C_Map.GetPlayerMapPosition = function() return { x = x, y = y } end
+		end
+		local function names(spell) local out = {} for i, t in ipairs(S.trainers(spell)) do out[i] = t.place.name end return out end
+		local inCity = side == "H" and 1454 or 1453
+		stand(inCity, 0.8, 0.2)
+		local first = S.whereTo(ROUGH)
+		expect(first.kind == "trainer" and first.place.map == inCity, "in a city: the trainer of that city (" .. first.place.name .. ", " .. first.place.text .. ")")
+		if side == "H" then
+			expect(first.place.name == "Snarl" or first.place.name == "Saru Steelfury", "one of the two in Orgrimmar")
+			stand(1454, 0.825, 0.231)
+			expect(S.whereTo(ROUGH).place.name == "Saru Steelfury", "of two in one city the one you stand next to")
+		end
+		-- no trainer on this map: the nearest on the continent
+		local near = names(ROUGH)[3]
+		C_Map.GetWorldPosFromMapPos = function(map, at)
+			for _, t in ipairs(S_all or {}) do if t.place.map == map and t.place.x == at.x then return 1, { x = t.place.name == near and 10 or 900, y = 0 } end end
+			return 1, { x = 0, y = 0 }
+		end
+		S_all = S.trainers(ROUGH)
+		stand(947, 0.5, 0.5)
+		expect(S.whereTo(ROUGH).place.name == near, "none on your map: the nearest one on the continent (" .. near .. ")")
+		C_Map.GetWorldPosFromMapPos, S_all = nil, nil
+
+		local want, seen = { vendor = true, drop = true, quest = true }, {}
+		for id, r in pairs(ns.Recipes) do
+			local go = r[F.TRAINER] == 0 and S.whereTo(id)
+			if go and want[go.kind] and (not seen[go.kind] or id < seen[go.kind]) then seen[go.kind] = id end
+		end
+		for kind in pairs(want) do
+			UI.back()
+			UI.open({ spell = seen[kind] })
+			local top, go = detail.list.rows[1], S.whereTo(seen[kind])
+			local popup, show = nil, StaticPopup_Show
+			StaticPopup_Show = function(which, words, _, data) popup = { which = which, text = plain(words), data = data } end
+			opened, pin = nil, nil
+			top._OnClick(top, "RightButton")
+			expect(popup == nil and pin == nil, "a right click on its own page: nothing")
+			top._OnClick(top, "LeftButton")
+			StaticPopup_Show = show
+			expect(opened == nil and pin == nil and popup and popup.text:find(go.place.name, 1, true) ~= nil,
+				"a recipe from a " .. kind .. ": on its page a click says where from, without the map: " .. popup.text:gsub("\n", " / "))
+			StaticPopupDialogs[popup.which].OnAccept(nil, popup.data)
+			expect(pin and pin.map == go.place.map and chat[#chat]:find(go.place.name, 1, true) ~= nil, "Show on the map: the pin")
+			if WorldMapFrame and WorldMapFrame.Hide then WorldMapFrame:Hide(); runTimers() end
+		end
+		if not UI.isShown() then UI.toggle(2) end
+		UI.open({ spell = ROUGH })
+		local rows = 0
+		for _, e in ipairs(detail.list.entries) do if e.kind == "place" then rows = rows + 1 end end
+		expect(rows == #S.trainers(ROUGH) and rows > 3, "its page lists every trainer of your side, each with its pin (" .. rows .. ")")
+		while detail:IsShown() do UI.back() end
+		playerMap, C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos, CreateVector2D = oldMap, oldSpot, oldWorld, nil
+		ForeverRecipes, ProfessionsFrame, api.OpenTradeSkill, api.SetRecipeItemNameFilter, api.SetOnlyShowSkillUpRecipes, opened = nil, nil, nil, nil, nil, nil
+	end)()
+
+	-- 8i3. "Fewest materials" counts what is used up in the end.
+	;(function()
+		local by = ReagentForeverDB.routeBy
+		ReagentForeverDB.routeBy = "units"
+		S.forgetPrices()
+		local n, maker = S.raw(2996, 197, 75)
+		expect(n == 2 and maker == 2963 and S.maker(2996, 197, 75) == 2963, "a bolt of linen is two pieces of cloth, and the list has the cloth")
+		expect(S.raw(4304, 165, 300) == 1 and S.maker(4304, 165, 300) == nil, "leather is gathered, not made of 6 thinner ones")
+		expect(S.raw(3371) == 0.1, "what vendors always have hardly counts")
+		for _, line in ipairs({ 197, 164, 333 }) do
+			local guide, used, least = S.guide(line), 0, 0
+			local function each(spell) return S.units(spell, line, ns.Recipes[spell][F.LEARN]) end
+			for _, step in ipairs(guide.steps) do used = used + step.crafts * each(step.spell) end
+			for at = guide.from, guide.reached - 1 do
+				local best
+				for spell, r in pairs(ns.Recipes) do
+					if r[F.SKILL] == line and r[F.LEARN] <= at and at < r[F.GREY] and not S.timed[spell]
+						and (ns.Compat.recipeKnown(spell) or not S.profs[line] and S.starts(spell) or S.learnable(spell)) then
+						local cost = each(spell) / ns.Verdict.chance(r, at)
+						if not best or cost < best then best = cost end
+					end
+				end
+				least = least + (best or 0)
+			end
+			expect(used < least * 1.15, string.format("%s to %d: %.0f materials, no way takes fewer than %.0f", ns.profName(line), guide.reached, used, least))
+		end
+		ReagentForeverDB.routeBy = by
+		S.forgetPrices()
+	end)()
+
+	-- 8i4. No change of recipe for a few points and back, recipes from your auction house, and what to keep for later.
+	;(function()
+		for _, line in ipairs({ 164, 165, 171, 185, 197, 202, 333 }) do
+			local steps, ok = S.guide(line).steps, true
+			for i = 2, #steps - 1 do
+				local s = steps[i]
+				if steps[i - 1].spell == steps[i + 1].spell and s.to - s.from < 5 and s.from % 75 ~= 0 and s.to % 75 ~= 0 then ok = false end
+			end
+			expect(ok, ns.profName(line) .. ": no change for fewer than 5 points and back")
+		end
+		local spell = 2671 -- Rough Bronze Bracers: only a plan that drops
+		local item, ask, scan = ns.Recipes[spell][F.ITEMS][1], ns.Compat.marketPrice, nil
+		ns.Compat.marketPrice = function(id) if id == item then return scan end return ask(id) end
+		expect(S.learnable(spell) == nil and S.recipeAtAuction(spell) == nil, "a plan that drops is not for a route")
+		scan = 1500
+		local price, which = S.recipeAtAuction(spell)
+		expect(price == 1500 and which == item, "it is when your auction house has it")
+		scan = nil
+
+		-- a plan that drops and would be cheaper is named, and used once it is in the bags
+		local known, step, wish = S.profs[164], nil, nil
+		S.profs[164] = { name = "Blacksmithing", rank = 130, max = 150, icon = 1 }
+		S.forgetRoutes()
+		for _, st in ipairs(S.route(164).steps) do S.others(164, st); if st.wish then step, wish = st, st.wish break end end
+		expect(wish and wish.saves > 0 and not S.learnable(wish.spell), "a plan that drops and saves money is named under the step: " .. S.recipeName(wish.spell))
+		local plan, held, before = ns.Recipes[wish.spell][F.ITEMS][1], S.held, S.route(164)
+		S.held = function(id) if id == plan then return 1, 1 end return held(id) end
+		S.lookAtPlans()
+		local taken
+		for _, st in ipairs(S.route(164).steps) do taken = taken or st.spell == wish.spell and st.how end
+		expect(S.route(164) ~= before and taken == "held", "with the plan in the bags the route takes it: " .. tostring(taken))
+		before = S.route(164)
+		S.lookAtPlans()
+		expect(S.route(164) == before, "and is not worked out again for every change of the bags")
+		S.held = held
+		UI.open({ guide = 164 }); openSteps(detail.list)
+		local shown
+		for _, e in ipairs(detail.list.entries) do if e.kind == "other" and e.arg.wish then shown = e break end end
+		S.lookAtPlans()
+		UI.refresh()
+		for _, e in ipairs(detail.list.entries) do if e.kind == "other" and e.arg.wish then shown = e break end end
+		detail.list.scroll:SetVerticalScroll(shown.y)
+		for _, r in ipairs(detail.list.rows) do if r.kind == "other" and r.wish then shown = r break end end
+		expect(plain(shown.text:GetText()):find("If you find the recipe: ", 1, true) == 1, "it is on the page: " .. plain(shown.text:GetText()))
+		shown._OnEnter(shown)
+		shown._OnClick(shown, "LeftButton")
+		expect(S.picked(164) == 0, "a click shows where it is from and leaves the route alone")
+		UI.back(); UI.back()
+
+		-- what you hold counts: Iron Shield Spike with 22 stones and 74 bars at 130, though its plan has to drop
+		S.profs[164] = { name = "Blacksmithing", rank = 130, max = 150, icon = 1 }
+		local count, bags = S.held, { [3478] = 22, [3575] = 74 }
+		S.held = function(id) return bags[id] or 0, bags[id] or 0 end
+		S.forgetRoutes()
+		local one = S.route(164).steps[1]
+		S.others(164, one)
+		local spike = one.ready or one.wish
+		expect(spike and spike.spell == 7221 and spike.hand == 5, "Iron Shield Spike is under the first step, with materials for 5")
+		UI.open({ guide = 164 }); openSteps(detail.list)
+		local line
+		for _, e in ipairs(detail.list.entries) do
+			if e.kind == "other" and e.arg.wish and e.arg.other.spell == 7221 then
+				detail.list.scroll:SetVerticalScroll(e.y)
+				for _, r in ipairs(detail.list.rows) do if r.kind == "other" and r.wish and r.spell == 7221 then line = r end end
+			end
+		end
+		expect(line and plain(line.text:GetText()):find("you hold materials for 5", 1, true), "the page says so: " .. plain(line.text:GetText()))
+		UI.back()
+		bags = {}
+		S.forgetHeld()
+		S.others(164, one)
+		expect(one.ready == nil, "not without the materials")
+
+		-- the same recipe at 150, learned or with its plan in the bags: it turns green at 170, before the step to 175 ends
+		local isKnown = ns.Compat.recipeKnown
+		for _, way in ipairs({ "known", "held" }) do
+			bags = { [3478] = 22, [3575] = 74, [6044] = way == "held" and 1 or nil }
+			ns.Compat.recipeKnown = function(id) return way == "known" and id == 7221 or isKnown(id) end
+			S.profs[164] = { name = "Blacksmithing", rank = 150, max = 150, icon = 1 }
+			S.forgetHeld()
+			S.forgetRoutes()
+			local first, own = S.route(164).steps[1], nil
+			S.others(164, first)
+			for _, o in ipairs(first.mine) do if o.spell == 7221 then own = o end end
+			for _, o in ipairs(first.others) do if o.spell == 7221 then own = o end end
+			expect(first.spell == 7221 or own and own.hand == 5, "Iron Shield Spike at 150 is offered (" .. way .. ")")
+			if own then
+				S.choose(164, first, 7221, own.from, own.to)
+				local now = S.route(164).steps[1]
+				expect(now.spell == 7221 and now.from == 150 and now.to == own.to, "and taken for the points it is offered for: 150-" .. now.to)
+				S.picked(164, true)
+			end
+		end
+		ns.Compat.recipeKnown = isKnown
+
+		local function theirs(spell) -- all its known sources are for the other side
+			local none = true
+			for _, from in ipairs(S.sources(spell)) do none = none and not from.ok and from.kind ~= "other" end
+			return none
+		end
+		-- every recipe that gives points is in the list of the step, whatever you hold or know, in every profession
+		bags = {}
+		S.forgetHeld()
+		for line in pairs({ [164] = 1, [165] = 1, [197] = 1, [202] = 1, [171] = 1, [333] = 1, [185] = 1, [129] = 1 }) do
+			local had, lost, rows = S.profs[line], nil, 0
+			S.profs[line] = { name = ns.profName(line), rank = 1, max = 75, icon = 1 }
+			S.forgetRoutes()
+			for _, st in ipairs(S.guide(line).steps) do
+				local on, last = { [st.spell] = true }, 0
+				for _, o in ipairs(S.every(line, st)) do
+					on[o.spell], rows = true, rows + 1
+					if (o.each or math.huge) < last then error("not the cheapest first") end
+					last = o.each or math.huge
+					local ok = not o.plan
+					for _, from in ipairs(S.sources(o.spell)) do ok = ok or from.ok or from.kind == "other" end
+					if not ok then error("listed, but only the other side can learn it: " .. o.spell) end
+				end
+				for spell, r in pairs(ns.Recipes) do
+					local camp = r[F.LEARN] >= r[F.GREEN] or r[F.TRAINER] == 2 and r[F.YELLOW] == r[F.GREY]
+					if r[F.SKILL] == line and r[F.LEARN] < st.to and r[F.GREEN] > st.from and not on[spell] and not camp and not S.timed[spell] and not S.locked(spell)
+						and not theirs(spell) then lost = spell end
+				end
+			end
+			expect(not lost and rows > 0, ns.profName(line) .. ": every recipe that gives points is listed (" .. rows .. "), missing: " .. tostring(lost))
+			S.profs[line] = had
+		end
+
+		-- on the page: closed at first, a click opens it
+		S.profs[164] = { name = "Blacksmithing", rank = 150, max = 150, icon = 1 }
+		S.forgetRoutes()
+		UI.open({ guide = 164 }); openSteps(detail.list)
+		local function toggle()
+			local n, row = 0, nil
+			for _, e in ipairs(detail.list.entries) do
+				if e.kind == "choice" then n = n + 1 end
+				if e.kind == "other" then
+					if e.arg.key and not row then
+						detail.list.scroll:SetVerticalScroll(e.y)
+						for _, r in ipairs(detail.list.rows) do if r.kind == "other" and r.toggle == e.arg.key then row = r end end
+					end
+				end
+			end
+			return n, row
+		end
+		local few, row = toggle()
+		expect(row and plain(row.text:GetText()):find("Other recipes", 1, true), "the page has a row for all of them: " .. plain(row.text:GetText()))
+		row._OnEnter(row)
+		row._OnClick(row, "LeftButton")
+		local many, open = toggle()
+		local priced
+		for _, r in ipairs(detail.list.rows) do
+			if r.kind == "choice" then
+				priced = priced or plain(r.columns[3]:GetText()):find("^~%d") and r.columns[5]:GetText() ~= ""
+				r._OnEnter(r)
+			end
+		end
+		expect(priced, "with what a point costs, by which they are sorted, and where the recipe is from")
+		expect(few == 0 and many == 8, "a click lists the best eight: " .. few .. " > " .. many)
+		for _, e in ipairs(detail.list.entries) do
+			if e.kind == "other" and e.arg.more then
+				detail.list.scroll:SetVerticalScroll(e.y)
+				for _, r in ipairs(detail.list.rows) do if r.kind == "other" and r.more and r.toggle then r._OnClick(r, "LeftButton") break end end
+				break
+			end
+		end
+		local whole
+		whole, open = toggle()
+		expect(whole == #S.every(164, S.guide(164).steps[1]) and whole > 20, "and another one all of them: " .. whole)
+		open._OnClick(open, "LeftButton")
+		expect(toggle() == few, "and another one closes it")
+		UI.back()
+		S.held = count
+
+		-- no recipe in its green part while another one is not green, what gives materials first, and what to keep of them
+		for line in pairs({ [164] = 1, [197] = 1, [202] = 1, [165] = 1 }) do
+			local had, green = S.profs[line], nil
+			S.profs[line] = { name = ns.profName(line), rank = 1, max = 75, icon = 1 }
+			S.forgetRoutes()
+			local steps = S.guide(line).steps
+			for _, st in ipairs(steps) do
+				local r = ns.Recipes[st.spell]
+				if st.to > r[F.GREEN] then
+					for spell, o in pairs(ns.Recipes) do
+						if o[F.SKILL] == line and o[F.LEARN] <= st.to - 1 and st.to - 1 < o[F.GREEN] and S.learnable(spell) and not S.timed[spell] and S.cost(spell, line) then green = st.spell .. " at " .. st.to - 1 .. ", not " .. spell end
+					end
+				end
+			end
+			expect(not green, ns.profName(line) .. ": nothing green is made: " .. tostring(green))
+			local again -- Blacksmithing has nothing of the kind before Rough Grinding Stone at 25
+			for i = 1, line == 164 and 2 or 1 do
+				for _, use in ipairs(S.uses[ns.Recipes[steps[i].spell][F.MADE]] or {}) do again = again or ns.Recipes[use][F.SKILL] == line and steps[i].spell end
+			end
+			expect(again, ns.profName(line) .. ": it starts with a material of its own: " .. tostring(again))
+			for i, st in ipairs(steps) do
+				local save = st.save
+				if save then
+					local taken = 0
+					for j = i + 1, #steps do for _, re in ipairs(steps[j].reagents) do if re.item == save.item then taken = taken + re.need end end end
+					expect(save.count > 0 and save.count <= st.crafts * ns.Compat.yield(st.spell) and save.from >= st.to and save.item == ns.Recipes[st.spell][F.MADE],
+						"keep " .. save.count .. " of " .. st.crafts .. " crafts for skill " .. save.from .. " (later steps take " .. taken .. ")")
+				end
+			end
+			if line == 197 then
+				expect(steps[1].save and steps[1].save.count > 0, "bolts of the first step are kept for a later one")
+				UI.open({ guide = 197 }); openSteps(detail.list)
+				local at
+				for _, e in ipairs(detail.list.entries) do if e.kind == "other" and e.arg.save then at = at or e end end
+				detail.list.scroll:SetVerticalScroll(at.y)
+				local r
+				for _, x in ipairs(detail.list.rows) do if x.kind == "other" and x.item then r = r or x end end
+				expect(plain(r.text:GetText()):find("Keep, do not sell: ", 1, true) == 1, "the step says so: " .. plain(r.text:GetText()))
+				r._OnEnter(r); r._OnClick(r, "LeftButton")
+				UI.back(); UI.back()
+			end
+			S.profs[line] = had
+			S.forgetRoutes()
+		end
+		S.profs[164] = known
+		S.forgetRoutes()
+		-- a material you make is worth what your auction house pays, gear only what a vendor gives
+		local stone, sword, half = 3326, 2742, nil
+		ns.Compat.marketPrice = function(id) return half and (id == 3478 or id == 2850) and 1000 or nil end
+		S.forgetPrices()
+		local before = S.brings(stone)
+		half = true
+		S.forgetPrices()
+		local after, sold = S.brings(stone)
+		expect(before < 100 and math.abs(after - 700) < 1 and sold, "Coarse Grinding Stone: part of its price at the auction house (" .. before .. " > " .. after .. ")")
+		expect(select(2, S.brings(sword)) == false, "Bronze Shortsword: the vendor's price, gear may not sell")
+		ns.Compat.marketPrice = ask
+		S.forgetPrices()
+
+		local first = S.guide(197).stages[1].to
+		local n, wrong = 0, nil
+		for id, row in pairs(S.keep(197)) do
+			n = n + 1
+			if row.need <= 0 or row.from < first and not row.near or ns.VendorPrices[id] then wrong = id end
+		end
+		expect(n > 0 and not wrong, "what later ranks take, after skill " .. first .. ": " .. n .. " materials, none from vendors")
+		local id, row = next(S.keep(197))
+		local told
+		for _, l in ipairs(ns.Describe.lines(S.judge(id) or { entries = {}, otherProfs = {} }, id)) do if plain(l.left):find("^Keep: ") then told = plain(l.left) .. " " .. l.right end end
+		expect(told and told:find("x" .. row.need, 1, true), "the tooltip says to keep it: " .. tostring(told))
+
+		-- both pages drawn with these rows, from top to bottom
+		local function drawn(list)
+			local seen = {}
+			for i = 1, #list.entries, 6 do -- more than that are in sight at once
+				local e = list.entries[i]
+				list.scroll:SetVerticalScroll(e.y)
+				list.scroll._OnVerticalScroll(list.scroll, e.y)
+				for _, r in ipairs(list.rows) do if r.kind == "material" then seen[r.item] = plain(r.name:GetText()) .. " | " .. plain(r.verdict:GetText()) end end
+			end
+			list.toTop()
+			return seen
+		end
+		local held = S.held
+		S.held = function(item) if item == id then return 5000, 5000 end return held(item) end
+		while detail:IsShown() do UI.back() end
+		if not UI.isShown() then UI.toggle(2) end
+		UI.refresh()
+		local seen = drawn(page.list)
+		expect(seen[id] and seen[id]:find("From skill " .. row.from, 1, true), "the Route page shows it: " .. tostring(seen[id]))
+		local had = S.profs[333]
+		S.profs[333] = had or { name = "Enchanting", rank = 60, max = 75, icon = 1 }
+		S.forgetRoutes()
+		UI.open({ guide = 333 })
+		drawn(detail.list)
+		local rods = 0
+		for _, e in ipairs(detail.list.entries) do
+			if e.kind == "recipe" and not e.arg.from then -- a step of the route has its skill
+				for _, rod in ipairs(ns.RODS) do if e.arg.spell == rod then rods = rods + 1 end end
+			end
+		end
+		expect(rods == 4, "Enchanting's guide lists its four rods (" .. rods .. ")")
+		S.profs[333], S.held = had, held
+
+		-- the fewest materials cost more: by how much, and a click changes to the cheapest
+		while detail:IsShown() do UI.back() end
+		if not UI.isShown() then UI.toggle(2) end
+		do
+			local by, had = ReagentForeverDB.routeBy, S.profs[164]
+			S.profs[164] = { name = "Blacksmithing", rank = 1, max = 75, icon = 1 }
+			ReagentForeverDB.routeBy = "cost"
+			S.forgetRoutes()
+			local cheap = S.guide(164)
+			expect(S.dearer(164, cheap) == nil, "the cheapest route has no such warning")
+			local least = cheap.cost + cheap.learning
+			ReagentForeverDB.routeBy = "units"
+			S.forgetRoutes()
+			local few = S.guide(164)
+			local more = S.dearer(164, few)
+			expect(more and math.abs(more - (few.cost + few.learning - least)) < 1, "fewest materials to 300: dearer by " .. plain(ns.Describe.money(more)))
+			UI.open({ guide = 164 }); openSteps(detail.list)
+			local row, use = knob(detail.list, "Use the cheapest")
+			expect(row and plain(row.text:GetText()):find("dearer than the cheapest route by", 1, true), "the page says so: " .. plain(row.text:GetText()))
+			use._OnEnter(use)
+			use._OnClick(use)
+			expect(ReagentForeverDB.routeBy == "cost" and knob(detail.list, "Use the cheapest") == nil, "and changes to the cheapest with a click")
+			UI.back()
+			ReagentForeverDB.routeBy, S.profs[164] = by, had
+		end
+
+		-- what else could be made at a step: a click takes it, and it can be taken back
+		S.forgetRoutes()
+		UI.refresh()
+		local step, others = nil, nil
+		for _, st in ipairs(S.route(197).steps) do others = S.others(197, st); if #others == 2 then step = st break end end
+		expect(step and others[1].worth <= others[2].worth and others[1].spell ~= step.spell, "a step says what else could be made there")
+		local offered
+		while detail:IsShown() do UI.back() end
+		openSteps(page.list)
+		local function click(test) -- the first row of the Route page that fits
+			for _, e in ipairs(page.list.entries) do
+				if test(e) then
+					page.list.scroll:SetVerticalScroll(e.y)
+					for _, r in ipairs(page.list.rows) do if r.kind == e.kind and (r.toggle and r.toggle == e.arg.key or e.arg.other and r.spell == e.arg.other.spell) then return r end end
+				end
+			end
+		end
+		for _, more in ipairs({ false, true }) do
+			local r = click(function(e) return e.kind == "other" and e.arg.key == "197:" .. step.from and (e.arg.more ~= nil) == more end)
+			if r then r._OnClick(r, "LeftButton") end
+		end
+		offered = click(function(e) return e.kind == "choice" and e.arg.step.from == step.from and e.arg.other.spell == others[2].spell end)
+		expect(offered and offered.from == step.from and offered.to == step.to, "it is in the list of the step: " .. plain(offered.columns[1]:GetText()))
+		offered._OnEnter(offered)
+		offered._OnClick(offered, "LeftButton")
+		local used, reached = 0, S.route(197).reached
+		for _, st in ipairs(S.route(197).steps) do
+			if st.spell == others[2].spell then used = used + math.max(math.min(st.to, step.to) - math.max(st.from, step.from), 0) end
+		end
+		expect(used == step.to - step.from and S.picked(197) == used and reached == 150, "a click takes it for all " .. used .. " points of the step")
+		local back
+		for _, st in ipairs(S.route(197).steps) do
+			if st.spell == others[2].spell then for _, o in ipairs(S.others(197, st)) do back = back or o.spell == step.spell end end
+		end
+		expect(back, "and the one before is among the others now")
+		local _, undo = knob(page.list, "Take back")
+		undo._OnClick(undo)
+		local again
+		for _, st in ipairs(S.route(197).steps) do again = again or st.spell == step.spell and st.from == step.from end
+		expect(S.picked(197) == 0 and again and knob(page.list, "Take back") == nil, "and it can be taken back")
+		S.forgetRoutes()
+		UI.back()
+		UI.refresh()
+	end)()
+
+	-- 8j. The route's materials on the screen, and the game's Edit Mode for them.
+	;(function() -- a function of its own: Lua allows 200 locals in one
+	local tracker, lem = ns.Tracker, ns.LibEditMode
+	local list = tracker.frame
+	local function text(i) return plain(tracker.lines[i].text:GetText()) end
+	local function shownLines()
+		local out = 0
+		for _, b in ipairs(tracker.lines) do if b:IsShown() then out = out + 1 end end
+		return out
+	end
+	expect(list and not list:IsShown() and S.tracked() == nil, "nothing is tracked: nothing on the screen")
+	press(page.list, "Track")
+	expect(S.tracked() == 197 and ReagentForeverDB.chars[S.me].track == 197 and list:IsShown(), "the button of the route puts its materials on the screen, for this character")
+	expect(tracker.head.text:GetText() == "Tailoring  75 > 150", "up to the next cap: " .. tracker.head.text:GetText())
+	expect(knob(page.list, "Stop tracking") ~= nil and #entries(page.list, "action")[1][2] >= 2, "and the button stops it now")
+	local now, step = S.tracking(), S.route(197).steps[1]
+	expect(text(1) == "Craft: Spell" .. step.spell .. " x" .. step.crafts, "first what to craft now: " .. text(1))
+	opened = nil
+	tracker.lines[1]._OnClick(tracker.lines[1], "LeftButton")
+	expect(opened == step.spell, "a click opens it in the profession window")
+	expect(text(2) == "0/" .. now.rows[1].need .. " Item" .. now.rows[1].item and not now.rows[1].vendor, "then the materials like the game's tracker: " .. text(2))
+	local needs = S.shopping(197).needs
+	local whole2, wrong = 0, 0
+	for _, row in ipairs(now.rows) do
+		whole2 = whole2 + 1
+		if needs[row.item] ~= row.need then wrong = wrong + 1 end
+		for _, m in ipairs(S.shopping(197).make) do if m.item == row.item then wrong = wrong + 1 end end
+	end
+	expect(wrong == 0 and whole2 > 2 and shownLines() == 1 + math.min(whole2, 11), "all of them, but not what you make yourself (" .. whole2 .. ")")
+	local target = now.rows[1]
+	UI.toggle() -- closed: the list goes on
+	bag = { { target.item, target.need - 1 } }
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(text(2) == target.need - 1 .. "/" .. target.need .. " Item" .. target.item and not UI.isShown(), "it counts what lands in the bags: " .. text(2))
+	bag = { { target.item, target.need + 5 } }
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	local lastLine = 1 + math.min(whole2, 11)
+	local rowsNow = S.tracking().rows
+	expect(S.tracking().missing == whole2 - 1 and rowsNow[#rowsNow].item == target.item and text(2) ~= target.need .. "/" .. target.need, "one you have enough of goes to the end")
+	expect(tracker.lines[lastLine].item == target.item and tracker.lines[lastLine].color[1] == 0.6, "and turns grey")
+	bag = {}
+	fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(not tracker.shop:IsShown(), "no button to shop while the auction house is closed")
+	house, tab = true, true
+	fire("AUCTION_HOUSE_SHOW"); runTimers()
+	expect(tracker.shop:IsShown(), "with it open there is one")
+	local many, links = #searched, #linked
+	tracker.shop._OnClick(tracker.shop)
+	expect(#searched == many + 1 and #searched[#searched] == #S.shopping(197).buy - (function() local v = 0 for _, b in ipairs(S.shopping(197).buy) do if b.how == "vendor" then v = v + 1 end end return v end)(), "which searches for all that is missing")
+	tracker.lines[2]._OnClick(tracker.lines[2], "LeftButton")
+	expect(#linked == links + 1 and not UI.isShown(), "a click on a material searches for that one")
+	house, tab = false, false
+	fire("AUCTION_HOUSE_CLOSED"); runTimers()
+	expect(not tracker.shop:IsShown(), "the button goes with the auction house")
+	tracker.lines[2]._OnClick(tracker.lines[2], "LeftButton")
+	expect(UI.isShown() and detail:IsShown() and detail.title:GetText():find("Item" .. S.tracking().rows[1].item, 1, true) ~= nil, "away from it the click opens the material's page")
+	UI.toggle()
+	tracker.head._OnClick(tracker.head, "LeftButton")
+	expect(UI.isShown() and UI.frame.pages[2]:IsShown() and not detail:IsShown(), "a click on the title opens the route")
+	UI.toggle()
+
+	-- Edit Mode
+	local function placed() return list._pt[1], list._pt[4] * list:GetScale(), list._pt[5] * list:GetScale() end
+	local function at3() local a, b, c = placed(); return string.format("%s %.0f %.0f", a, b, c) end
+	local function use(active, names)
+		editLayouts = { active = active, layouts = names or editLayouts.layouts }
+		EventRegistry:TriggerEvent("EDIT_MODE_LAYOUTS_UPDATED", C_EditMode.GetLayouts())
+		runTimers()
+	end
+	use(1, { "Raid" })
+	expect(at3() == "TOPLEFT 250 -240", "its first place: " .. at3())
+	local corner = { 1500, 1750, 900 } -- left, right, top
+	list.GetLeft, list.GetRight, list.GetTop = function(f) return corner[1] / f:GetScale() end, function(f) return corner[2] / f:GetScale() end, function(f) return corner[3] / f:GetScale() end
+	lem.frameCallbacks[list](list, "Modern", "TOPLEFT", 1500, -180)
+	expect(at3() == "TOPRIGHT -170 -180" and ReagentForeverDB.trackPlaces.Modern[1] == "TOPRIGHT", "dragged there: hung by its top and the nearer side: " .. at3())
+	use(2)
+	corner = { 100, 350, 500 }
+	lem.frameCallbacks[list](list, "Raid", "TOPLEFT", 100, -580)
+	expect(at3() == "TOPLEFT 100 -580", "another layout has a place of its own")
+	use(1)
+	expect(at3() == "TOPRIGHT -170 -180", "and the first keeps its")
+	local settings = lem.frameSettings[list]
+	settings[2].set(nil, 120)
+	expect(list:GetScale() == 1.2 and at3() == "TOPRIGHT -170 -180", "bigger, in the same place")
+	settings[2].set(nil, 100)
+	settings[1].set(nil, "peace")
+	expect(tracker.holder:IsShown(), "out of a fight only: it shows")
+	fire("PLAYER_REGEN_DISABLED")
+	expect(not tracker.holder:IsShown() and list:IsShown(), "in one it does not")
+	EditModeManagerFrame:Show(); EventRegistry:TriggerEvent("EditMode.Enter")
+	expect(tracker.holder:IsShown(), "but in Edit Mode always")
+	EditModeManagerFrame:Hide(); EventRegistry:TriggerEvent("EditMode.Exit")
+	fire("PLAYER_REGEN_ENABLED")
+	settings[1].set(nil, "always")
+	tracker.head._OnClick(tracker.head, "RightButton")
+	expect(S.tracked() == nil and not list:IsShown(), "a right click on the title stops it")
+	EditModeManagerFrame:Show(); EventRegistry:TriggerEvent("EditMode.Enter")
+	expect(list:IsShown() and shownLines() == 3 and text(1) == "12/40 Item2835" and tracker.lines[1].click == nil, "in Edit Mode an example stands in the box: " .. text(1))
+	EditModeManagerFrame:Hide(); EventRegistry:TriggerEvent("EditMode.Exit")
+	expect(not list:IsShown(), "and goes with it")
+	SlashCmdList.REAGENTFOREVER("track")
+	expect(S.tracked() == 197 and chat[#chat]:find("on the screen: Tailoring", 1, true) ~= nil, "/rf track does the same")
+	profs = { { "Tailoring", 300, 300, 197 } }
+	fire("SKILL_LINES_CHANGED"); runTimers()
+	expect(not list:IsShown(), "at 300 there is nothing left to show")
+	profs = { { "Tailoring", 150, 150, 197 } }
+	fire("SKILL_LINES_CHANGED"); runTimers()
+	expect(text(1) == "Learn the next rank first" and tracker.head.text:GetText() == "Tailoring  150 > 225", "at the skill cap: the next rank first")
+	SlashCmdList.REAGENTFOREVER("track")
+	expect(S.tracked() == nil, "and /rf track again stops it")
+	profs = { { "Tailoring", 75, 150, 197 } }
+	fire("SKILL_LINES_CHANGED"); runTimers()
+	UI.toggle(2)
+	end)()
+	AuctionHouseFrame, AuctionatorShoppingFrame, ChatFrameUtil, IsModifiedClick = nil, nil, nil, nil
+	UI.toggle()
+
+	Auctionator = nil
+	for spell in pairs(ns.Recipes) do knownSpells[spell] = nil end
+	for spell in pairs(keptKnown) do knownSpells[spell] = true end
+	profs, bag = kept, keptBag
+	fire("AUCTION_HOUSE_CLOSED"); fire("SKILL_LINES_CHANGED"); fire("SPELLS_CHANGED"); fire("BAG_UPDATE_DELAYED"); runTimers()
+	expect(#ReagentForeverDB.log == 0, "no errors logged (" .. tostring(ReagentForeverDB.log[1]) .. ")")
+end
+
 -- 9. Language: a new install follows the game client, a saved choice wins, and the default is never saved.
 local function loginWith(locale, saved)
 	for _, f in ipairs(frames) do f._events = nil end -- the earlier logins no longer listen
 	GetLocale = function() return locale end
 	ReagentForeverDB = saved
-	local fresh = {}
-	for _, f in ipairs(files) do assert(loadfile(dir .. "/" .. f))(ADDON, fresh) end
+	local fresh = loadAddon()
 	fire("PLAYER_LOGIN"); runTimers()
 	return fresh.lang
 end
